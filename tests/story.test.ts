@@ -66,12 +66,10 @@ describe('sectorCalls', () => {
     }
   });
 
-  it('the first call carries the skill intro until the skill is seen', () => {
+  it('calls never carry skill intros (v12: the chapter cutscene replaced them)', () => {
     const fresh = defaultSave();
-    const calls = sectorCalls('mul-c', fresh, NOW, 3);
-    expect(calls[0]).toMatchObject({ storyKey: 'story.system.multiplication.text', sender: 'tarrow', kind: 'liberate' });
-    const seen = markSeen(fresh, 'multiplication');
-    expect(sectorCalls('mul-c', seen, NOW, 3)[0].storyKey).toMatch(/^story\.call\.liberate\.[123]$/);
+    expect(sectorCalls('mul-c', fresh, NOW, 3)[0]).toMatchObject({ kind: 'liberate', sender: CALL_SENDER });
+    expect(sectorCalls('mul-c', fresh, NOW, 3)[0].storyKey).toMatch(/^story\.call\.liberate\.[123]$/);
     expect(sectorCalls('nope', fresh, NOW, 3)).toEqual([]);
   });
 });
@@ -88,10 +86,10 @@ describe('callFor', () => {
     expect(() => callFor('nowhere', save, NOW)).toThrow();
   });
 
-  it('carries the skill intro while the skill is unseen', () => {
+  it('carries no skill intro, even for an unseen skill', () => {
     const core = PLANETS[PLANETS.length - 1].id;
-    expect(callFor(core, defaultSave(), NOW)).toMatchObject({ storyKey: 'story.system.mixed.text', sender: 'tarrow' });
-    expect(callFor(P[0], defaultSave(), NOW).storyKey).toBe('story.system.subtraction.text');
+    expect(callFor(core, defaultSave(), NOW).storyKey).toMatch(/^story\.call\./);
+    expect(callFor(P[0], defaultSave(), NOW).storyKey).toMatch(/^story\.call\./);
   });
 
   it('every call key exists in both locales', () => {

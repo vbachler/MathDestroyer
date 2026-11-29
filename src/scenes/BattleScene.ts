@@ -1,7 +1,8 @@
 import Phaser from 'phaser';
 import { app } from '../app';
+import { RIFT_EMERGE_LEAD } from '../audio/Sfx';
 import { BattleSim, DOME_X, FIRE_LINE_Y, IMPACT_Y, SPAWN_Y } from '../core/battle';
-import type { BattleEvent, BoardingResult, BossState, BossTarget, Enemy } from '../core/battle';
+import type { BattleEvent, BoardingResult, BossState, BossTarget, Enemy, Pod } from '../core/battle';
 import { bossChargeMs } from '../core/bosses';
 import { tierSpeedFactor } from '../core/content';
 import { missionCredits } from '../core/economy';
@@ -9,12 +10,18 @@ import { formatProblem } from '../core/facts';
 import { MINUS } from '../core/i18n';
 import { planetMastery } from '../core/mastery';
 import { CLASS_DEFS } from '../core/enemies';
+import { ACE_STAY_MS, hasDomes, missionFor } from '../core/missions';
+import type { MissionType } from '../core/missions';
 import { addContact, applyMission } from '../core/save';
+import { sectorFreedBy } from '../core/story';
 import type { Fact } from '../core/types';
 import {
-  battleBgFor, BOSS_COLOR, bossLookFor, bossVoiceUrlFor, enemyLookFor, FACTION_COLOR, hasImage, portraitFor, voiceUrlFor,
+  battleBgFor, BOSS_COLOR, bossLookFor, bossVoiceUrlFor, enemyLookFor, FACTION_COLOR, hasImage, IMG, portraitFor, voiceUrlFor,
 } from '../fx/assets';
-import { BossShip } from '../fx/BossShip';
+import type { EnemyLook } from '../fx/assets';
+import { FreighterShip } from '../fx/Freighter';
+import { ARRIVAL, BossArrival, prepareArrivalTextures } from '../fx/BossArrival';
+import { BOSS_SCREEN_X, BOSS_SCREEN_Y, BossShip } from '../fx/BossShip';
 import { explode } from '../fx/Explosion';
 
 import { RADIO_H, RadioLine } from '../fx/RadioLine';
@@ -29,7 +36,7 @@ import {
 import type { Point, TagItem, TagSide } from '../fx/battleLayout';
 import { Dashboard } from '../fx/Dashboard';
 import { EnemyShip } from '../fx/EnemyShip';
-import type { ThreatLevel } from '../fx/EnemyShip';
+import type { EnemyShipOptions, ThreatLevel } from '../fx/EnemyShip';
 import { ExplanationCard } from '../fx/ExplanationCard';
 import { Starfield } from '../fx/Starfield';
 import { Station } from '../fx/Station';
@@ -38,6 +45,7 @@ import { Button } from '../ui/Button';
 import { addHitZone } from '../ui/hitZone';
 import { Keypad } from '../ui/Keypad';
 import { isGameKey, keyAction } from '../ui/keymap';
+import { MISSION_COLOR, drawMissionGlyph } from '../ui/mapGlyphs';
 import { drawBrackets } from '../ui/Panel';
 import { capsStyle, numeralStyle } from '../ui/TextStyles';
 import { COLORS, CSS, DEPTH, GAME_HEIGHT, GAME_WIDTH, LETTER_SPACING, LINE_WIDTH, SIZES } from '../ui/theme';
@@ -45,7 +53,8 @@ import type { BoardingSceneData } from './BoardingScene';
 import type { ResultsSceneData } from './ResultsScene';
 import type { UpgradeSceneData } from './UpgradeScene';
 
-export interface BattleSceneData { planetId: string; }
+/** `mission` overrides missionFor(planetId) (DEV hook `__mission.play` and Results' retry). */
+export interface BattleSceneData { planetId: string; mission?: MissionType; }
 
 /** Event name UpgradeScene uses to hand the events returned by sim.pickUpgrade() / sim.nextWave() back to Battle. */
 export const SIM_EVENTS = 'sim-events';
@@ -83,9 +92,9 @@ const CONTACT_AUTO_MS = 6000;
 const LAUNCH_SLIDE_MS = 420;
 /** Name of banner containers (the contact card clears them). */
 const BANNER_NAME = 'banner';
-/** Boss intro: the sim waits this long in 'bossIntro'; the boss slides in over BOSS_SLIDE_MS. */
-const BOSS_INTRO_MS = 3500;
-const BOSS_SLIDE_MS = 2600;
+/** Boss intro (v14 rift arrival, timings in fx/BossArrival ARRIVAL): Tarrow's intro line and the boss music after the banner. */
+const BOSS_INTRO_LINE_MS = 1500;
+const BOSS_MUSIC_MS = 400;
 /** Boss death sequence before the mission ends. */
 const BOSS_DEATH_MS = 3000;
 const BOSS_EXPLOSIONS_MS = 2500;
@@ -94,6 +103,20 @@ const BOSS_BAR_Y = 24;
 const BOSS_BAR_W = 420;
 const BOSS_BAR_H = 7;
 const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
+/** Mission banner (v13): name and goal under the wave banner at the start. */
+const MISSION_BANNER_MS = 3400;
+/** Screen y of the convoy's freighter (above the console). */
+const FREIGHTER_SCREEN_Y = 522;
+/** Rescue: a tractored pod is pulled into the ship over this long. */
+const TRACTOR_MS = 750;
+/** Minefield proximity beeps start below this sim y; fastest and slowest interval. */
+const BEEP_FROM_Y = 300;
+const BEEP_SLOW_MS = 760;
+const BEEP_FAST_MS = 150;
+/** Mission HUD (top-left): icon + name, then the rescue counter or the ace's hp. */
+const MHUD_X = 18;
+const MHUD_Y = 22;
+const css = (c: number): string => `#${c.toString(16).padStart(6, '0')}`;
 
 function threatOf(y: number): ThreatLevel {
   if (y >= CRIT_Y) return 2;
@@ -135,10 +158,19 @@ export class BattleScene extends Phaser.Scene {
   private breachFx: Phaser.GameObjects.GameObject[] = [];
   /** Boss fight (v11). */
   private boss: BossShip | null = null;
+  private arrival: BossArrival | null = null;
   private bossBar: { root: Phaser.GameObjects.Container; fill: Phaser.GameObjects.Graphics; maxHp: number } | null = null;
   private radio: RadioLine | null = null;
   private bossDying = false;
   private lowHullSaid = false;
+  /** Mission types (v13). */
+  private mission: MissionType = 'defend';
+  private forcedMission: MissionType | undefined;
+  private freighter: FreighterShip | null = null;
+  private podShips = new Map<number, EnemyShip>();
+  private missionHud: { root: Phaser.GameObjects.Container; text: Phaser.GameObjects.Text; pips: Phaser.GameObjects.Graphics } | null = null;
+  private missionGfx: Phaser.GameObjects.Graphics | null = null;
+  private beepClock = 0;
 
   constructor() {
     super('Battle');
@@ -165,9 +197,17 @@ export class BattleScene extends Phaser.Scene {
     this.quietResume = false;
     this.breachFx = [];
     this.boss = null;
+    this.arrival = null;
     this.bossBar = null;
     this.bossDying = false;
     this.lowHullSaid = false;
+    this.forcedMission = data.mission;
+    this.mission = data.mission ?? missionFor(this.planetId);
+    this.freighter = null;
+    this.podShips = new Map();
+    this.missionHud = null;
+    this.missionGfx = null;
+    this.beepClock = 0;
     // Boss radio subtitles: bottom-left corner beside the console (top-left when the touch keypad is there).
     const keypad = app.save.settings.keypadAlwaysVisible || this.sys.game.device.input.touch;
     this.radio = new RadioLine(this, 10, keypad ? 52 : GAME_HEIGHT - RADIO_H - 8, DEPTH.overlay - 15);
@@ -187,16 +227,21 @@ export class BattleScene extends Phaser.Scene {
       speedScale: this.speedScale,
       density: save.settings.density,
       contacts: [...save.contacts],
+      mission: this.mission,
     });
+    this.mission = this.sim.state.mission;
 
     this.cameras.main.setBackgroundColor(COLORS.bg);
     this.buildBackground();
-    this.stations = DOME_X.map((x) => new Station(this, x));
+    if (this.sim.bossDefinition()) prepareArrivalTextures(this);
+    this.stations = hasDomes(this.mission) ? DOME_X.map((x) => new Station(this, x)) : [];
     const { t } = app.i18n;
+    const rightScreen = this.mission === 'convoy' ? 'battle.hud.freighter' : this.mission === 'minefield' ? 'battle.hud.mines' : 'battle.hud.stations';
     this.dash = new Dashboard(this, {
-      wave: t('battle.hud.wave'), score: t('battle.hud.score'), streak: t('battle.hud.streak'), stations: t('battle.hud.stations'),
+      wave: t('battle.hud.wave'), score: t('battle.hud.score'), streak: t('battle.hud.streak'), stations: t(rightScreen),
       hull: t('battle.hud.hull'),
     });
+    this.buildMission();
     this.buildPauseGlyph();
     this.buildKeypad();
 
@@ -212,6 +257,7 @@ export class BattleScene extends Phaser.Scene {
 
     app.sfx.startAmbience('battle');
     this.showWaveBanner();
+    this.showMissionBanner();
     this.renderState();
   }
 
@@ -249,7 +295,10 @@ export class BattleScene extends Phaser.Scene {
     if (!this.paused) this.handleEvents(this.sim.update(dt));
     if (!this.paused) for (const st of this.stations) st.update(dt);
     for (const ship of this.ships.values()) ship.tick(dt);
+    for (const ship of this.podShips.values()) ship.tick(dt);
+    this.freighter?.tick(dt);
     this.boss?.tick(dt);
+    if (!this.paused) this.proximityBeeps(dt);
     this.renderState();
     app.sfx.setTension(this.tensionLevel());
   }
@@ -379,6 +428,17 @@ export class BattleScene extends Phaser.Scene {
         case 'bossCharge': app.sfx.bossCharge(bossChargeMs(this.speedScale) / 1000); break;
         case 'bossBarrage': this.onBossBarrage(ev.hull); break;
         case 'bossDefeated': this.onBossDefeated(ev.points); break;
+        case 'freighterHit': this.onFreighterHit(ev.enemy, ev.hp); break;
+        case 'freighterRepair': this.onFreighterRepair(ev.hp); break;
+        case 'convoyLeaving': this.onConvoyLeaving(ev.points); break;
+        case 'podSpawn': this.onPodSpawn(ev.pod); break;
+        case 'podRescued': this.onPodRescued(ev.pod, ev.points); break;
+        case 'podLost': this.onPodLost(ev.pod); break;
+        case 'mineBlast': this.onMineBlast(ev.enemy, ev.hull); break;
+        case 'aceArrive': this.onAceArrive(ev.enemy, ev.appearance); break;
+        case 'aceHit': this.onAceHit(ev.enemy, ev.points); break;
+        case 'aceDown': this.onAceDown(ev.enemy, ev.points); break;
+        case 'aceEscape': this.onAceEscape(ev.enemy); break;
         case 'won': this.onMissionEnd(true); break;
         case 'lost': this.onMissionEnd(false); break;
       }
@@ -388,9 +448,17 @@ export class BattleScene extends Phaser.Scene {
   private ensureShip(e: Enemy, entryMs = 500): EnemyShip {
     let ship = this.ships.get(e.id);
     if (!ship) {
-      const look = enemyLookFor(e.faction, e.cls, e.id, (k) => hasImage(this, k));
-      ship = new EnemyShip(this, e.x, shipScreenY(e.y), formatProblem(e.fact, app.i18n.locale), look,
-        shipSize(e.y) * e.size, { glow: FACTION_COLOR[e.faction], hp: e.hp, maxHp: e.maxHp });
+      const has = (k: string): boolean => hasImage(this, k);
+      let look: EnemyLook = enemyLookFor(e.faction, e.cls, e.id, has);
+      let opts: EnemyShipOptions = { glow: FACTION_COLOR[e.faction], hp: e.hp, maxHp: e.maxHp };
+      if (e.role === 'mine') {
+        look = has(IMG.missions.mine) ? { texture: IMG.missions.mine, tint: null } : { texture: look.texture, tint: MISSION_COLOR.minefield };
+        opts = { ...opts, glow: COLORS.danger, spin: (e.id % 2 ? 1 : -1) * 0.5, coreGlow: true };
+      } else if (e.role === 'ace') {
+        look = has(IMG.missions.ace) ? { texture: IMG.missions.ace, tint: null } : { texture: look.texture, tint: MISSION_COLOR.ace };
+        opts = { ...opts, glow: MISSION_COLOR.ace, tagColor: MISSION_COLOR.ace };
+      }
+      ship = new EnemyShip(this, e.x, shipScreenY(e.y), formatProblem(e.fact, app.i18n.locale), look, shipSize(e.y) * e.size, opts);
       ship.playEntry(entryMs);
       this.ships.set(e.id, ship);
     }
@@ -438,7 +506,8 @@ export class BattleScene extends Phaser.Scene {
       line: t(key),
       portrait: sender ? portraitFor(sender) : null,
       color: sender ? COLORS.primary : color,
-      voiceUrls: bossVoiceUrlFor(key, app.i18n.locale),
+      // Only the boss lines have (optional) clips; mission lines are subtitles.
+      voiceUrls: key.startsWith('battle.boss.') ? bossVoiceUrlFor(key, app.i18n.locale) : [],
       volume: app.save.settings.sfxVolume,
       onShow: sender ? () => app.sfx.radioChirp() : () => app.sfx.alienChatter(1.8),
     });
@@ -449,7 +518,11 @@ export class BattleScene extends Phaser.Scene {
     return b.def.faction === 'final' ? name : `${name} ${ROMAN[b.def.tier] ?? b.def.tier}`;
   }
 
-  /** WARNING: red edge pulse, alarm, warning + name banner, the boss slides in, then the boss music. */
+  /**
+   * v14 rift arrival: the music drops to the rift's drone, Kito calls the anomaly, the rift grows and
+   * the warlord tears out of it (fx/BossArrival + Sfx.riftOpen/riftEmerge). After the emerge: alarm,
+   * WARNING + name banner, the taunt, Tarrow's intro line, the boss music; then endBossIntro().
+   */
   private onBossIntro(b: BossState): void {
     this.hideExplanation();
     for (const obj of this.children.list.filter((o) => o.name === BANNER_NAME)) {
@@ -459,26 +532,46 @@ export class BattleScene extends Phaser.Scene {
     const color = BOSS_COLOR[b.def.faction];
     this.boss?.destroy();
     this.boss = new BossShip(this, bossLookFor(b.def.faction, (k) => hasImage(this, k)), color)
-      .setDepth(DEPTH.enemies - 1).playIntro(BOSS_SLIDE_MS);
-    const edge = this.add.image(CX, GAME_HEIGHT / 2, TEX.vignette).setDisplaySize(GAME_WIDTH, GAME_HEIGHT)
-      .setTint(COLORS.danger).setDepth(DEPTH.overlay - 30).setAlpha(0);
-    this.tweens.add({ targets: edge, alpha: 0.8, duration: 380, yoyo: true, repeat: 3, onComplete: () => edge.destroy() });
-    app.sfx.stopAmbience(0.8);
-    app.sfx.alarm();
-    this.time.delayedCall(1150, () => app.sfx.alarm());
-    this.showWarning(this.bossName(b), color);
-    this.time.delayedCall(BOSS_SLIDE_MS - 400, () => {
+      .setDepth(DEPTH.enemies - 1);
+    this.arrival?.destroy();
+    const arrival = new BossArrival(this, BOSS_SCREEN_X, BOSS_SCREEN_Y, this.boss, {
+      color,
+      final: b.def.faction === 'final',
+      backdrop: this.bg,
+      leadSec: RIFT_EMERGE_LEAD,
+      onEmergeLead: () => app.sfx.riftEmerge(),
+      onEmerge: () => this.afterEmerge(b),
+      onDone: () => { this.arrival = null; },
+    });
+    this.arrival = arrival;
+    app.sfx.stopAmbience(1.2);
+    app.sfx.riftOpen(arrival.emergeSec, arrival.strikes);
+    this.radioSay('battle.boss.anomaly', 'kito');
+  }
+
+  /** The warlord is out: alarm, banner and taunt, the boss music, Tarrow's intro line, then the fight. */
+  private afterEmerge(b: BossState): void {
+    const color = BOSS_COLOR[b.def.faction];
+    const bannerMs = ARRIVAL.bannerAfterSec * 1000;
+    const endMs = ARRIVAL.endAfterSec * 1000;
+    this.time.delayedCall(bannerMs, () => {
+      if (this.ending) return;
+      app.sfx.alarm();
+      this.time.delayedCall(1150, () => app.sfx.alarm());
+      this.showWarning(this.bossName(b), color, endMs - bannerMs);
+      this.radioSay(`battle.boss.${b.def.faction}.taunt`, null);
+    });
+    this.time.delayedCall(bannerMs + BOSS_MUSIC_MS, () => {
       if (!this.ending) app.sfx.startAmbience('boss');
     });
-    this.time.delayedCall(900, () => this.radioSay('battle.boss.intro', 'tarrow'));
-    this.radioSay(`battle.boss.${b.def.faction}.taunt`, null);
-    this.time.delayedCall(BOSS_INTRO_MS, () => {
+    this.time.delayedCall(bannerMs + BOSS_INTRO_LINE_MS, () => this.radioSay('battle.boss.intro', 'tarrow'));
+    this.time.delayedCall(endMs, () => {
       if (!this.ending) this.handleEvents(this.sim.endBossIntro());
     });
   }
 
   /** "WARNING" in red over the boss name in its colour, between hairlines. */
-  private showWarning(name: string, color: number): void {
+  private showWarning(name: string, color: number, holdMs: number): void {
     const banner = this.add.container(CX, BANNER_Y + 10).setDepth(DEPTH.overlay - 5).setAlpha(0);
     banner.setName(BANNER_NAME);
     const warn = this.add.text(0, -16, app.i18n.t('battle.boss.warning').toUpperCase(), capsStyle({
@@ -495,7 +588,7 @@ export class BattleScene extends Phaser.Scene {
     banner.add([g, warn, title]);
     this.tweens.add({ targets: banner, alpha: 1, duration: 200 });
     this.tweens.add({ targets: warn, alpha: 0.35, duration: 260, yoyo: true, repeat: 4 });
-    this.tweens.add({ targets: banner, alpha: 0, delay: BOSS_INTRO_MS - 400, duration: 300, onComplete: () => banner.destroy() });
+    this.tweens.add({ targets: banner, alpha: 0, delay: Math.max(0, holdMs - 400), duration: 300, onComplete: () => banner.destroy() });
   }
 
   private onBossIntroEnd(): void {
@@ -673,6 +766,354 @@ export class BattleScene extends Phaser.Scene {
     return b ? BOSS_COLOR[b.def.faction] : COLORS.danger;
   }
 
+  // ------------------------------------------------------------------ mission types (v13)
+
+  /** Builds what the mission puts on the field: the freighter, the HUD line, the overlay graphics. */
+  private buildMission(): void {
+    this.missionGfx = this.add.graphics().setDepth(DEPTH.enemies + 2);
+    const f = this.sim.state.freighter;
+    if (f) this.freighter = new FreighterShip(this, f.x, FREIGHTER_SCREEN_Y, f.maxHp).setDepth(DEPTH.enemies - 2);
+    const color = MISSION_COLOR[this.mission];
+    const root = this.add.container(MHUD_X, MHUD_Y).setDepth(DEPTH.hud);
+    const icon = this.add.graphics();
+    drawMissionGlyph(icon, this.mission, 8, 0, 16, color, 1);
+    const name = this.add.text(24, 0, app.i18n.t(`mission.${this.mission}.name`).toUpperCase(), capsStyle({
+      fontSize: `${SIZES.small}px`, color: css(color), letterSpacing: LETTER_SPACING.caps,
+    })).setOrigin(0, 0.5);
+    const text = this.add.text(name.x + name.width + 14, 0, '', numeralStyle({ fontSize: `${SIZES.label}px`, color: css(color) }))
+      .setOrigin(0, 0.5);
+    const pips = this.add.graphics();
+    pips.x = name.x + name.width + 14;
+    root.add([icon, name, text, pips]);
+    this.missionHud = { root, text, pips };
+  }
+
+  /** Per-frame mission HUD: the rescue counter, the ace's hp and its stay timer ring. */
+  private renderMission(): void {
+    const s = this.sim.state;
+    const hud = this.missionHud;
+    if (hud && s.rescue) {
+      const v = app.i18n.t('mission.hud.pods', { saved: s.rescue.saved, total: s.rescue.total });
+      if (hud.text.text !== v) hud.text.setText(v);
+      hud.text.setColor(s.rescue.lost > s.rescue.total - s.rescue.needed ? CSS.danger : css(MISSION_COLOR.rescue));
+    }
+    if (hud && s.ace) {
+      const g = hud.pips;
+      g.clear();
+      for (let i = 0; i < s.ace.maxHp; i++) {
+        if (s.ace.down || i >= s.ace.hp) {
+          g.lineStyle(1, MISSION_COLOR.ace, 0.6);
+          g.strokeRect(i * 14 + 0.5, -2.5, 10, 5);
+        } else {
+          g.fillStyle(MISSION_COLOR.ace, 1);
+          g.fillRect(i * 14, -3, 10, 6);
+        }
+      }
+    }
+    const mg = this.missionGfx;
+    if (!mg) return;
+    mg.clear();
+    const ace = s.enemies.find((e) => e.role === 'ace');
+    const ship = ace ? this.ships.get(ace.id) : undefined;
+    if (ace && ship) {
+      // Gold timer ring: the share of its stay left before it fires and warps out.
+      const stay = ACE_STAY_MS / this.speedScale;
+      const left = Phaser.Math.Clamp(1 - (s.timeMs - ace.spawnedAt) / stay, 0, 1);
+      const r = ship.shipSize * 0.62 + 6;
+      mg.lineStyle(2, MISSION_COLOR.ace, 0.85);
+      mg.beginPath();
+      mg.arc(ship.x, ship.y, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * left, false);
+      mg.strokePath();
+      mg.lineStyle(1, MISSION_COLOR.ace, 0.25);
+      mg.strokeCircle(ship.x, ship.y, r + 4);
+    }
+  }
+
+  /** Start of the mission: its icon, name and goal under the wave banner, and the mission's own sound. */
+  private showMissionBanner(): void {
+    const color = MISSION_COLOR[this.mission];
+    const { t } = app.i18n;
+    const banner = this.add.container(CX, BANNER_Y + 58).setDepth(DEPTH.overlay - 5).setAlpha(0);
+    banner.setName(BANNER_NAME);
+    const name = this.add.text(14, 0, t(`mission.${this.mission}.name`).toUpperCase(), capsStyle({
+      fontSize: `${SIZES.title}px`, color: css(color), letterSpacing: LETTER_SPACING.wide,
+    })).setOrigin(0.5);
+    const goal = this.add.text(0, 34, t(`mission.${this.mission}.goal`), capsStyle({
+      fontSize: `${SIZES.label}px`, color: CSS.text, letterSpacing: LETTER_SPACING.caps,
+    })).setOrigin(0.5);
+    const g = this.add.graphics();
+    drawMissionGlyph(g, this.mission, name.x - name.width / 2 - 22, 0, 26, color, 1);
+    const half = Math.max(name.width / 2 + 40, goal.width / 2 + 10);
+    g.lineStyle(LINE_WIDTH, color, 0.7);
+    g.lineBetween(-half - 60, 18.5, -half, 18.5);
+    g.lineBetween(half, 18.5, half + 60, 18.5);
+    const plate = this.add.rectangle(0, 16, half * 2 + 40, 84, COLORS.bg, 0.45);
+    banner.add([plate, g, name, goal]);
+    this.tweens.add({ targets: banner, alpha: 1, y: BANNER_Y + 52, duration: 320, delay: 150, ease: 'Cubic.easeOut' });
+    this.tweens.add({ targets: banner, alpha: 0, delay: MISSION_BANNER_MS - 350, duration: 350, onComplete: () => banner.destroy() });
+    switch (this.mission) {
+      case 'convoy': this.time.delayedCall(300, () => app.sfx.convoyHorn()); break;
+      case 'rescue': this.time.delayedCall(300, () => app.sfx.radioChirp()); break;
+      case 'minefield':
+        for (let i = 0; i < 3; i++) this.time.delayedCall(300 + i * 160, () => app.sfx.proximityBeep(0.3));
+        break;
+      case 'ace': this.time.delayedCall(500, () => app.sfx.alienChatter(1.2)); break;
+      default: break;
+    }
+  }
+
+  /** Minefield: a parking-sensor beep, faster and higher as the lowest mine closes in. */
+  private proximityBeeps(dt: number): void {
+    if (this.mission !== 'minefield' || this.ending || this.sim.state.phase !== 'spawning') return;
+    let lowest = -Infinity;
+    for (const e of this.sim.state.enemies) lowest = Math.max(lowest, e.y);
+    if (lowest < BEEP_FROM_Y) {
+      this.beepClock = 0;
+      return;
+    }
+    const k = Phaser.Math.Clamp((lowest - BEEP_FROM_Y) / (IMPACT_Y - BEEP_FROM_Y), 0, 1);
+    this.beepClock -= dt;
+    if (this.beepClock > 0) return;
+    this.beepClock = BEEP_SLOW_MS + (BEEP_FAST_MS - BEEP_SLOW_MS) * k;
+    app.sfx.proximityBeep(k);
+  }
+
+  // ---- convoy
+
+  private onFreighterHit(e: Enemy, hp: number): void {
+    const from = this.shipPoint(e);
+    this.removeShip(e.id);
+    const fr = this.freighter;
+    const to = fr ? fr.hitPoint(from.x) : { x: from.x, y: FREIGHTER_SCREEN_Y };
+    beam(this, from, to, COLORS.danger, { width: 1.4, durationMs: 300 });
+    beam(this, from, to, COLORS.white, { width: 0.35, durationMs: 200 });
+    shipExplosion(this, from.x, from.y, 30, COLORS.danger);
+    this.time.delayedCall(90, () => {
+      shipExplosion(this, to.x, to.y, 52, 0xff7a2a);
+      sparks(this, to.x, to.y, 0xffb347, 14, 120);
+      debris(this, to.x, to.y, 6, 50);
+    });
+    fr?.setHp(hp);
+    this.cameras.main.shake(hp === 0 ? 420 : 200, hp === 0 ? 0.008 : 0.0035);
+    app.sfx.enemyLaser();
+    this.time.delayedCall(90, () => (hp === 0 ? app.sfx.stationDestroyed() : app.sfx.miss()));
+    if (hp === 0 && fr) {
+      for (let i = 0; i < 6; i++) {
+        this.time.delayedCall(i * 140, () => {
+          const p = fr.hitPoint(fr.x + randomFrom(-140, 140));
+          shipExplosion(this, p.x, p.y, randomFrom(50, 90), 0xff7a2a);
+          explode(this, p.x, p.y, 0xff7a2a, 1);
+        });
+      }
+      this.tweens.add({ targets: fr, alpha: 0.25, delay: 700, duration: 600 });
+    }
+  }
+
+  private onFreighterRepair(hp: number): void {
+    const fr = this.freighter;
+    if (!fr) return;
+    fr.setHp(hp);
+    flash(this, fr.x, fr.y, COLORS.ok, 120, 600);
+    ring(this, fr.x, fr.y, 60, COLORS.ok);
+    app.sfx.repair();
+  }
+
+  private onConvoyLeaving(points: number): void {
+    const fr = this.freighter;
+    this.showBanner(app.i18n.t('mission.banner.convoyLeaving'), 1600, MISSION_COLOR.convoy);
+    app.sfx.convoyHorn();
+    if (!fr) return;
+    fr.setLeaving();
+    flash(this, fr.x - 160, fr.y, MISSION_COLOR.convoy, 90, 500);
+    if (points > 0) this.floatNumber(fr.x, fr.y - 50, `+${points}`);
+  }
+
+  // ---- rescue
+
+  private ensurePod(p: Pod): EnemyShip {
+    let pod = this.podShips.get(p.id);
+    if (!pod) {
+      const has = hasImage(this, IMG.missions.pod);
+      const look: EnemyLook = has ? { texture: IMG.missions.pod, tint: null } : { texture: IMG.ships.enemyC, tint: MISSION_COLOR.rescue };
+      pod = new EnemyShip(this, p.x, shipScreenY(p.y), formatProblem(p.fact, app.i18n.locale), look, 78,
+        { glow: MISSION_COLOR.rescue, tagColor: MISSION_COLOR.rescue });
+      pod.playEntry(400);
+      this.podShips.set(p.id, pod);
+    }
+    return pod;
+  }
+
+  private onPodSpawn(p: Pod): void {
+    this.ensurePod(p);
+    app.sfx.radioChirp();
+  }
+
+  /** Tractor beam: a teal cone from the ship to the pod, which is pulled in and lands with a flash. */
+  private onPodRescued(p: Pod, points: number): void {
+    const pod = this.podShips.get(p.id);
+    this.podShips.delete(p.id);
+    this.tagSides.delete(p.id);
+    const from = { x: pod?.x ?? p.x, y: pod?.y ?? shipScreenY(p.y) };
+    const to = { x: COCKPIT.x, y: COCKPIT.y - 30 };
+    const cone = this.add.graphics().setDepth(DEPTH.enemies - 1).setBlendMode(Phaser.BlendModes.ADD);
+    const beamState = { k: 0 };
+    const drawCone = (): void => {
+      const x = from.x + (to.x - from.x) * beamState.k;
+      const y = from.y + (to.y - from.y) * beamState.k;
+      cone.clear();
+      cone.fillStyle(MISSION_COLOR.rescue, 0.16);
+      cone.fillTriangle(to.x - 34, to.y, to.x + 34, to.y, x, y);
+      cone.lineStyle(1, MISSION_COLOR.rescue, 0.7);
+      cone.lineBetween(to.x - 34, to.y, x - 6, y);
+      cone.lineBetween(to.x + 34, to.y, x + 6, y);
+      for (let i = 1; i < 5; i++) {
+        const q = ((this.time.now / 300 + i / 5) % 1);
+        cone.lineStyle(1, MISSION_COLOR.rescue, 0.5 * (1 - q));
+        const cx = x + (to.x - x) * q;
+        const cy = y + (to.y - y) * q;
+        cone.strokeEllipse(cx, cy, 12 + 50 * q, 5 + 14 * q);
+      }
+    };
+    drawCone();
+    pod?.hideTag();
+    this.tweens.add({
+      targets: beamState, k: 1, duration: TRACTOR_MS, ease: 'Cubic.easeIn',
+      onUpdate: () => {
+        drawCone();
+        if (pod?.active) {
+          pod.setPosition(from.x + (to.x - from.x) * beamState.k, from.y + (to.y - from.y) * beamState.k)
+            .setScale(1 - 0.7 * beamState.k);
+        }
+      },
+      onComplete: () => {
+        pod?.destroy();
+        flash(this, to.x, to.y, MISSION_COLOR.rescue, 70, 400);
+        ring(this, to.x, to.y, 30, MISSION_COLOR.rescue);
+        this.tweens.add({ targets: cone, alpha: 0, duration: 200, onComplete: () => cone.destroy() });
+        if (this.missionHud) {
+          this.tweens.add({ targets: this.missionHud.text, scale: { from: 1.35, to: 1 }, duration: 300, ease: 'Back.easeOut' });
+        }
+      },
+    });
+    this.floatNumber(from.x, from.y - 30, `+${points}`);
+    app.sfx.tractorBeam(TRACTOR_MS / 1000);
+  }
+
+  /** A pod reached the far edge: the enemy picks it off with two shots from above. */
+  private onPodLost(p: Pod): void {
+    const pod = this.podShips.get(p.id);
+    this.podShips.delete(p.id);
+    this.tagSides.delete(p.id);
+    const at = { x: pod?.x ?? p.x, y: pod?.y ?? shipScreenY(p.y) };
+    for (const dx of [-160, 120]) {
+      beam(this, { x: at.x + dx, y: -10 }, at, COLORS.danger, { width: 1.2, durationMs: 260 });
+    }
+    this.time.delayedCall(80, () => {
+      shipExplosion(this, at.x, at.y, 60, COLORS.danger);
+      debris(this, at.x, at.y, 8, 60);
+    });
+    pod?.destroy();
+    app.sfx.enemyLaser();
+    this.time.delayedCall(90, () => app.sfx.hit());
+    this.vignette(COLORS.danger, 0.35, 400);
+  }
+
+  // ---- minefield
+
+  private onMineBlast(e: Enemy, hull: number): void {
+    const p = this.shipPoint(e);
+    this.removeShip(e.id);
+    const at = { x: p.x, y: Math.max(p.y, COCKPIT.y - 70) };
+    shipExplosion(this, at.x, at.y, 120, MISSION_COLOR.minefield);
+    explode(this, at.x, at.y, MISSION_COLOR.minefield, 1.6);
+    ring(this, at.x, at.y, 90, MISSION_COLOR.minefield);
+    flash(this, at.x, at.y, COLORS.white, 140, 260);
+    sparks(this, at.x, at.y, COLORS.danger, 20, 200);
+    this.cameras.main.shake(460, 0.014);
+    this.vignette(COLORS.danger, 0.85, 700);
+    this.dash.flicker(500);
+    app.sfx.stationDestroyed();
+    this.time.delayedCall(HULL_SOUND_DELAY_MS, () => app.sfx.hullHit());
+    if (hull === 1) this.time.delayedCall(400, () => this.radioSay('battle.boss.lowHull', 'kito'));
+  }
+
+  // ---- ace
+
+  private aceName(): string {
+    return this.sim.state.ace?.name ?? '';
+  }
+
+  /** The ace warps in: a white streak, a gold ring; the first time a gold "ACE: name" banner and its taunt. */
+  private onAceArrive(e: Enemy, appearance: number): void {
+    const ship = this.ensureShip(e, 260);
+    const p = { x: ship.x, y: ship.y };
+    const streak = this.add.rectangle(p.x, p.y - 200, 6, 420, COLORS.white, 0.9).setDepth(DEPTH.fx)
+      .setBlendMode(Phaser.BlendModes.ADD);
+    this.tweens.add({ targets: streak, scaleX: 0.1, alpha: 0, duration: 380, ease: 'Quad.easeOut', onComplete: () => streak.destroy() });
+    flash(this, p.x, p.y, MISSION_COLOR.ace, 110, 420);
+    ring(this, p.x, p.y, 70, MISSION_COLOR.ace);
+    app.sfx.warp(false);
+    if (appearance === 1) {
+      this.showBanner(app.i18n.t('mission.ace.banner', { name: this.aceName() }), 2200, MISSION_COLOR.ace);
+    }
+    this.time.delayedCall(350, () => this.aceSay(`mission.ace.taunt.${Math.min(3, appearance)}`));
+  }
+
+  /** The ace's radio taunt: alien chatter with a gold subtitle. */
+  private aceSay(key: string): void {
+    const { t } = app.i18n;
+    this.radio?.say({
+      sender: t('mission.ace.banner', { name: this.aceName() }),
+      line: t(key, { name: this.aceName() }),
+      portrait: null,
+      color: MISSION_COLOR.ace,
+      voiceUrls: [],
+      volume: app.save.settings.sfxVolume,
+      onShow: () => app.sfx.alienChatter(1.4),
+    });
+  }
+
+  private onAceHit(e: Enemy, points: number): void {
+    const ship = this.ensureShip(e);
+    const p = { x: ship.x, y: ship.y };
+    this.gunsAt(p);
+    ship.shieldFlash().setHp(e.hp).swapProblem(formatProblem(e.fact, app.i18n.locale));
+    sparks(this, p.x, p.y, MISSION_COLOR.ace, 12, 110);
+    this.floatNumber(p.x, p.y - ship.shipSize * 0.6, `+${points}`);
+    this.time.delayedCall(60, () => app.sfx.shieldBlock());
+  }
+
+  private onAceDown(e: Enemy, points: number): void {
+    const p = this.shipPoint(e);
+    const size = this.ships.get(e.id)?.shipSize ?? 70;
+    this.removeShip(e.id);
+    this.gunsAt(p);
+    shipExplosion(this, p.x, p.y, size * 2, MISSION_COLOR.ace);
+    explode(this, p.x, p.y, MISSION_COLOR.ace, 1.8);
+    ring(this, p.x, p.y, size * 1.4, MISSION_COLOR.ace);
+    for (let i = 0; i < 3; i++) {
+      this.time.delayedCall(120 + i * 130, () => shipExplosion(this, p.x + randomFrom(-30, 30), p.y + randomFrom(-20, 20), size, COLORS.primary));
+    }
+    debris(this, p.x, p.y, 14, 90);
+    this.cameras.main.shake(380, 0.009);
+    this.floatNumber(p.x, p.y - 40, `+${points}`);
+    this.showBanner(app.i18n.t('mission.banner.aceDown'), 1600, MISSION_COLOR.ace);
+    app.sfx.laser();
+    this.time.delayedCall(70, () => app.sfx.stationDestroyed());
+    this.time.delayedCall(700, () => this.radioSay('mission.ace.down', 'tarrow'));
+  }
+
+  /** It warps out: a streak shoots upward and the ship is gone. */
+  private onAceEscape(e: Enemy): void {
+    const p = this.shipPoint(e);
+    this.removeShip(e.id);
+    const streak = this.add.rectangle(p.x, p.y - 200, 8, 420, MISSION_COLOR.ace, 0.8).setDepth(DEPTH.fx)
+      .setBlendMode(Phaser.BlendModes.ADD).setOrigin(0.5, 1).setPosition(p.x, p.y);
+    this.tweens.add({ targets: streak, scaleY: 1.6, scaleX: 0.1, alpha: 0, duration: 420, ease: 'Quad.easeIn', onComplete: () => streak.destroy() });
+    flash(this, p.x, p.y, COLORS.white, 70, 260);
+    app.sfx.warp(true);
+  }
+
   // ------------------------------------------------------------------ new contact
 
   private showContact(e: Enemy, key: string): void {
@@ -755,6 +1196,12 @@ export class BattleScene extends Phaser.Scene {
       beam(this, GUN_RIGHT, p, COLORS.primary);
     }
     shipExplosion(this, p.x, p.y, size, byTurret ? COLORS.accent : COLORS.primary);
+    if (e.role === 'mine') {
+      // A mine goes off: an orange shock ring and a second flash.
+      ring(this, p.x, p.y, size * 0.9, MISSION_COLOR.minefield);
+      flash(this, p.x, p.y, MISSION_COLOR.minefield, size * 1.4, 260);
+      explode(this, p.x, p.y, MISSION_COLOR.minefield, 0.8);
+    }
     this.floatNumber(p.x, p.y - size * 0.6, `+${points}`);
     app.sfx.laser();
     this.time.delayedCall(70, () => app.sfx.hit());
@@ -935,7 +1382,9 @@ export class BattleScene extends Phaser.Scene {
     const s = sim.state;
     const bossWin = won && s.boss?.phase === 'dead';
     const credits = missionCredits({
-      score: s.score, won, domesStanding: sim.domesStanding(), salvageTier: sim.upgradeEffects().salvageTier, bossWin,
+      // Without domes (convoy, minefield) the dome bonus goes with the win.
+      score: s.score, won, domesStanding: hasDomes(this.mission) ? sim.domesStanding() : won ? s.domes.length : 0,
+      salvageTier: sim.upgradeEffects().salvageTier, bossWin,
     });
     const masteryBefore = planetMastery(this.planetId, app.save);
     app.save = applyMission(app.save, {
@@ -944,8 +1393,13 @@ export class BattleScene extends Phaser.Scene {
     });
     app.persist();
     const masteryAfter = planetMastery(this.planetId, app.save);
+    const freed = bossWin ? sectorFreedBy(this.planetId) : null;
     const results: ResultsSceneData = {
       planetId: this.planetId,
+      mission: this.mission,
+      forcedMission: this.forcedMission,
+      missionLine: this.missionLine(won),
+      freedSector: freed,
       won,
       score: s.score,
       credits,
@@ -957,6 +1411,19 @@ export class BattleScene extends Phaser.Scene {
       boss: bossWin && s.boss ? { faction: s.boss.def.faction, nameKey: s.boss.def.nameKey } : null,
     };
     this.scene.start('Results', results);
+  }
+
+  /** The Results line of this mission: an i18n key and its params (null: none, e.g. a warlord). */
+  private missionLine(won: boolean): { key: string; params: Record<string, string | number> } | null {
+    const s = this.sim.state;
+    switch (this.mission) {
+      case 'defend': return { key: `mission.result.defend.${won ? 'won' : 'lost'}`, params: {} };
+      case 'convoy': return { key: `mission.result.convoy.${won ? 'won' : 'lost'}`, params: {} };
+      case 'minefield': return { key: `mission.result.minefield.${won ? 'won' : 'lost'}`, params: {} };
+      case 'rescue': return { key: 'mission.result.rescue', params: { saved: s.rescue?.saved ?? 0, total: s.rescue?.total ?? 0 } };
+      case 'ace': return { key: s.ace?.down ? 'mission.result.ace.down' : 'mission.result.ace.escaped', params: {} };
+      default: return null;
+    }
   }
 
   private nearestStation(x: number): number {
@@ -999,8 +1466,12 @@ export class BattleScene extends Phaser.Scene {
     this.showBanner(app.i18n.t('battle.banner.wave', { wave: this.sim.state.wave }), WAVE_BANNER_MS, COLORS.primary);
   }
 
-  /** One or two words in small caps between two hairlines. */
+  /** One or two words in small caps between two hairlines (replacing any banner still showing). */
   private showBanner(text: string, durationMs: number, color: number): void {
+    for (const obj of this.children.list.filter((o) => o.name === BANNER_NAME)) {
+      this.tweens.killTweensOf(obj);
+      obj.destroy();
+    }
     const banner = this.add.container(CX, BANNER_Y).setDepth(DEPTH.overlay - 5).setAlpha(0);
     banner.setName(BANNER_NAME);
     const label = this.add.text(0, 0, text.toUpperCase(), capsStyle({
@@ -1077,15 +1548,28 @@ export class BattleScene extends Phaser.Scene {
       });
     }
     for (const id of [...this.ships.keys()]) if (!alive.has(id)) this.removeShip(id);
+    for (const p of s.pods) {
+      const pod = this.ensurePod(p);
+      pod.setPosition(p.x, shipScreenY(p.y)).setDepth(DEPTH.enemies + p.y / 1000);
+      items.push({
+        id: p.id, x: pod.x, y: pod.y, shipHalfW: pod.shipHalfWidth, shipHalfH: pod.shipHalfHeight * 0.5,
+        tagW: pod.tagWidth, tagH: pod.tagHeight,
+      });
+    }
     this.tagSides = layoutTags(items, this.tagSides);
-    for (const [id, side] of this.tagSides) this.ships.get(id)?.setTagSide(side);
+    for (const [id, side] of this.tagSides) (this.ships.get(id) ?? this.podShips.get(id))?.setTagSide(side);
 
-    s.domes.forEach((d, i) => this.stations[i].setHp(d.hp, d.maxHp));
+    if (this.stations.length > 0) s.domes.forEach((d, i) => this.stations[i].setHp(d.hp, d.maxHp));
+    const f = s.freighter;
+    if (f && this.freighter) this.freighter.setPosition(f.x, FREIGHTER_SCREEN_Y).setHp(f.hp);
+    this.renderMission();
 
     this.dash.setWave(s.wave, s.totalWaves);
     this.dash.setScore(s.score);
     this.dash.setStreak(s.streak);
-    this.dash.setStations(s.domes);
+    if (f) this.dash.setStations([{ hp: f.hp, maxHp: f.maxHp }]);
+    else if (this.mission === 'minefield') this.dash.setStationsText(String(this.sim.remainingToSpawn() + s.enemies.length));
+    else this.dash.setStations(s.domes);
     this.dash.setHull(s.hull, s.hullMax);
     const shown = s.input.startsWith('-') ? `${MINUS}${s.input.slice(1)}` : s.input;
     const blinkOn = Math.floor(this.time.now / 500) % 2 === 0;
@@ -1096,6 +1580,8 @@ export class BattleScene extends Phaser.Scene {
 
   private onShutdown(): void {
     app.sfx.stopAmbience(1.5);
+    app.sfx.riftStop();
+    this.arrival = null;
     window.removeEventListener('keydown', this.onKeyDown);
     this.events.off(Phaser.Scenes.Events.DESTROY, this.onShutdown, this);
     this.contactVoice.stop();
@@ -1122,6 +1608,10 @@ export class BattleScene extends Phaser.Scene {
     this.radio = null;
     this.boss = null;
     this.bossBar = null;
+    this.freighter = null;
+    this.podShips.clear();
+    this.missionHud = null;
+    this.missionGfx = null;
     if (import.meta.env.DEV) {
       delete (window as unknown as { __forceBreach?: unknown }).__forceBreach;
       delete (window as unknown as { __bossNow?: unknown }).__bossNow;

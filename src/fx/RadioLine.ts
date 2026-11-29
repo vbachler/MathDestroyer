@@ -16,6 +16,8 @@ export interface RadioMessage {
   volume: number;
   /** Called when it appears (sounds). */
   onShow?: () => void;
+  /** How long it stays, ms (default 3000). */
+  showMs?: number;
 }
 
 const W = 232;
@@ -109,7 +111,7 @@ export class RadioLine {
     msg.onShow?.();
     this.voice.play(msg.voiceUrls, msg.volume);
     this.shownAt = scene.time.now;
-    this.timer = scene.time.delayedCall(SHOW_MS, () => this.end(c));
+    this.timer = scene.time.delayedCall(msg.showMs ?? SHOW_MS, () => this.end(c));
   }
 
   /** Fades the shown line out, then the next one comes. */

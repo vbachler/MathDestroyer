@@ -1,18 +1,20 @@
 import Phaser from 'phaser';
 import { SECTORS, SYSTEMS } from '../core/content';
+import { factionForSector } from '../core/enemies';
 import { planetHold, sectorMastery, underAttack } from '../core/galaxy';
+import { isSectorFree } from '../core/story';
 import type { ProgressHolder } from '../core/types';
 import { capsStyle } from '../ui/TextStyles';
 import { cssColor, sectorColors, sunColors } from '../ui/mapPalette';
-import { drawChevron } from '../ui/mapGlyphs';
+import { drawChevron, drawFreeGlyph } from '../ui/mapGlyphs';
 import { COLORS, CSS, DEPTH, LETTER_SPACING, SIZES } from '../ui/theme';
-import { IMG, hasImage } from './assets';
+import { FACTION_COLOR, IMG, hasImage } from './assets';
 import {
   VIEW_H, VIEW_W, clamp, discBounds, fitView, nearestPoint, resolveLabels, sectorLabelOffset,
   worldToScreenX, worldToScreenY,
 } from './mapLayout';
 import type { MapView, Rect } from './mapLayout';
-import { bakeSectorCloud } from './SectorClouds';
+import { bakeSectorCloud, bakeSectorHaze } from './SectorClouds';
 import type { BakedCloud } from './SectorClouds';
 import { TEX } from './textures';
 
@@ -31,6 +33,19 @@ const SECTOR_LABEL_ALPHA = 0.42;
 const SYSTEM_LABEL_ALPHA = 0.7;
 /** Re-run label collision when the zoom changed by more than this ratio. */
 const RELAYOUT_ZOOM = 0.03;
+/** Liberation haze (v13): the Static's red over a held sector, calm blue over a free one. */
+export const FREE_BLUE = 0x7cc4ff;
+const HELD_RED = 0xff2a2a;
+const RED_ALPHA = 0.38;
+const BLUE_ALPHA = 0.2;
+/** The freed animation: the red dissolves outward into blue over this long. */
+export const FREED_ANIM_MS = 1500;
+
+/** `a` mixed toward `b` by k (0..1), per channel. */
+function mix(a: number, b: number, k: number): number {
+  const ch = (sh: number): number => Math.round(((a >> sh) & 255) * (1 - k) + ((b >> sh) & 255) * k) << sh;
+  return ch(16) | ch(8) | ch(0);
+}
 
 /**
  * The galaxy view: baked sector clouds, star points, territory rings, sector and system names
@@ -48,6 +63,13 @@ export class GalaxyView {
   readonly maxZoom = MAX_ZOOM;
 
   private readonly clouds: Array<{ img: Phaser.GameObjects.Image; baked: BakedCloud; w: number; h: number }> = [];
+  /** Per sector: the red (held) and blue (free) haze over its cloud, and whether it is free. */
+  private readonly hazes: Array<{ red: Phaser.GameObjects.Image; blue: Phaser.GameObjects.Image; baked: BakedCloud }> = [];
+  private readonly free = new Uint8Array(SECTORS.length);
+  /** The running freed animation (sector index, start time; -1 = none). */
+  private freedIndex = -1;
+  private freedAt = 0;
+  private clock = 0;
   private readonly glows: Phaser.GameObjects.Image[] = [];
   private readonly cores: Phaser.GameObjects.Image[] = [];
   private readonly marks: Phaser.GameObjects.Graphics;
@@ -103,6 +125,14 @@ export class GalaxyView {
       const img = scene.add.image(0, 0, baked.key).setOrigin(0, 0);
       this.clouds.push({ img, baked, w: img.width, h: img.height });
       this.root.add(img);
+    }
+    for (const sector of SECTORS) {
+      const baked = bakeSectorHaze(scene, sector);
+      const red = scene.add.image(0, 0, baked.key).setOrigin(0, 0)
+        .setTint(mix(HELD_RED, FACTION_COLOR[factionForSector(sector.id)], 0.22)).setAlpha(0);
+      const blue = scene.add.image(0, 0, baked.key).setOrigin(0, 0).setTint(FREE_BLUE).setAlpha(0);
+      this.hazes.push({ red, blue, baked });
+      this.root.add([blue, red]);
     }
 
     SYSTEMS.forEach((s, i) => {
@@ -179,7 +209,7 @@ export class GalaxyView {
   }
 
   /** Territory: rings for hostile and attacked systems, cloud brightness from sector mastery. */
-  refreshTerritory(save: ProgressHolder, now: number): void {
+  refreshTerritory(save: ProgressHolder & { bossesDefeated?: readonly string[] }, now: number): void {
     SYSTEMS.forEach((s, i) => {
       this.hostile[i] = s.planets.some((p) => planetHold(p.id, save) === 'hostile') ? 1 : 0;
       this.attack[i] = s.planets.some((p) => underAttack(p.id, save, now)) ? 1 : 0;
@@ -188,7 +218,21 @@ export class GalaxyView {
       const m = sectorMastery(sector.id, save);
       this.clouds[i].img.setAlpha(0.42 + 0.58 * m);
       this.lBase[i] = SECTOR_LABEL_ALPHA + 0.35 * m;
+      this.free[i] = isSectorFree(sector.id, { bossesDefeated: save.bossesDefeated ?? [] }) ? 1 : 0;
     });
+  }
+
+  /** Plays the freed animation on a sector: its red haze dissolves outward into blue, a ring expands. */
+  playFreed(sectorId: string): void {
+    this.freedIndex = SECTORS.findIndex((s) => s.id === sectorId);
+    this.freedAt = this.clock;
+    this.dirty = true;
+  }
+
+  /** Progress of the freed animation on sector i: 0 = still held, 1 = done (1 for every other sector). */
+  private freedK(i: number): number {
+    if (i !== this.freedIndex) return 1;
+    return clamp((this.clock - this.freedAt) / FREED_ANIM_MS, 0, 1);
   }
 
   /** The player's system: its ship marker and label priority. */
@@ -233,8 +277,11 @@ export class GalaxyView {
   }
 
   update(time: number, dtMs: number): void {
+    this.clock += dtMs;
     if (!this.root.visible) return;
     const v = this.view;
+    if (this.freedIndex >= 0) this.dirty = true;
+    this.shimmer(time);
     if (this.dirty) {
       this.dirty = false;
       this.layout();
@@ -255,6 +302,16 @@ export class GalaxyView {
       const visible = x < VIEW_W && y < VIEW_H && x + c.w * s > 0 && y + c.h * s > 0;
       c.img.setVisible(visible);
       if (visible) c.img.setPosition(x, y).setScale(s);
+      // The haze on the same grid; while a sector is being freed its red grows outward from the centre.
+      const i = this.clouds.indexOf(c);
+      const h = this.hazes[i];
+      const k = this.freedK(i);
+      const grow = 1 + 0.35 * (this.free[i] ? k : 0);
+      const sector = SECTORS[i];
+      const cx = worldToScreenX(v, sector.x);
+      const cy = worldToScreenY(v, sector.y);
+      h.red.setVisible(visible).setPosition(cx + (x - cx) * grow, cy + (y - cy) * grow).setScale(s * grow);
+      h.blue.setVisible(visible).setPosition(x, y).setScale(s);
     }
     this.starScale = clamp(Math.sqrt(z / this.fit.zoom), 1, 2.4);
     const glowScale = (13 * this.starScale) / 128;
@@ -331,6 +388,18 @@ export class GalaxyView {
     }
   }
 
+  /** Held sectors' red haze flickers like static; free sectors breathe slowly in blue. */
+  private shimmer(time: number): void {
+    for (let i = 0; i < this.hazes.length; i++) {
+      const h = this.hazes[i];
+      if (!h.red.visible && !h.blue.visible) continue;
+      const k = this.free[i] ? this.freedK(i) : 0;
+      const flicker = 0.82 + 0.1 * Math.sin(time / 230 + i * 1.7) + 0.08 * Math.sin(time / 61 + i * 3.1);
+      h.red.setAlpha(RED_ALPHA * flicker * (1 - k) * (1 - k));
+      h.blue.setAlpha(BLUE_ALPHA * (0.85 + 0.15 * Math.sin(time / 1900 + i)) * k);
+    }
+  }
+
   private placeShip(time: number): void {
     const v = this.view;
     const park = 1 - this.shipFlight;
@@ -357,6 +426,27 @@ export class GalaxyView {
         g.lineStyle(1, COLORS.danger, 0.8 * (1 - pulse));
         g.strokeCircle(x, y, 5 * s + 3 + 12 * pulse);
       }
+    }
+    // Free sectors: a small shield beside the name; a sector being freed gets two expanding rings.
+    for (let i = 0; i < SECTORS.length; i++) {
+      const label = this.labels[i];
+      if (!this.free[i] || !label.visible || SECTORS[i].skill === 'typing') continue;
+      const k = this.freedK(i);
+      drawFreeGlyph(g, label.x - label.width / 2 - 10, label.y, 11, FREE_BLUE, Math.min(1, label.alpha * 2) * k);
+    }
+    if (this.freedIndex >= 0) {
+      const k = this.freedK(this.freedIndex);
+      const sector = SECTORS[this.freedIndex];
+      const x = worldToScreenX(this.view, sector.x);
+      const y = worldToScreenY(this.view, sector.y);
+      const r = sector.radius * this.view.zoom;
+      for (const lag of [0, 0.25]) {
+        const q = clamp((k - lag) / (1 - lag), 0, 1);
+        if (q <= 0 || q >= 1) continue;
+        g.lineStyle(2, mix(HELD_RED, FREE_BLUE, q), 0.9 * (1 - q));
+        g.strokeCircle(x, y, r * (0.2 + 1.1 * q));
+      }
+      if (k >= 1 && this.clock - this.freedAt > FREED_ANIM_MS + 500) this.freedIndex = -1;
     }
     // The player's system: a faint amber ring.
     const cx = this.scrX[this.current];

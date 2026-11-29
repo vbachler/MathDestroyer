@@ -4,8 +4,8 @@ import type { BossFaction } from '../core/bosses';
 import { sectorOfPlanet } from '../core/content';
 import { ENEMY_CLASSES, FACTIONS } from '../core/enemies';
 import type { EnemyClass, Faction } from '../core/enemies';
-import { stableHash } from '../core/story';
-import type { SenderId } from '../core/story';
+import { STORY_IMAGES, stableHash } from '../core/story';
+import type { LineSender, SenderId } from '../core/story';
 import type { Locale } from '../core/types';
 
 /**
@@ -58,6 +58,14 @@ export const IMG = {
     player: 'ship_player',
     station: 'station_orbital',
   },
+  /** Mission objects (v13), `ships/<name>.png`, optional (stand-ins are drawn without them). The freighter
+   *  (512 frame) points right, the pod lies across, the mine is round, the ace points down. */
+  missions: {
+    freighter: 'ship_freighter',
+    pod: 'ship_pod',
+    mine: 'ship_mine',
+    ace: 'ship_ace',
+  },
   /** planet_1 .. planet_8 (index 0..7), 256x256 with transparent corners. */
   planets: ['planet_1', 'planet_2', 'planet_3', 'planet_4', 'planet_5', 'planet_6', 'planet_7', 'planet_8'],
   portraits: {
@@ -101,6 +109,10 @@ export const BOSS_SHIP_KEYS: readonly string[] = BOSS_FACTIONS.map(bossShipKey);
 /** Boss colour: engine glow, generators, shield dome, hp bar; the final boss is crimson. */
 export const BOSS_COLOR: Readonly<Record<BossFaction, number>> = { ...FACTION_COLOR, final: 0xff2f5a };
 
+/** Texture key of a story image (`story/<name>.jpg`, 1280x720, optional). */
+export const storyImageKey = (name: string): string => `story_${name}`;
+export const STORY_IMAGE_KEYS: readonly string[] = STORY_IMAGES.map(storyImageKey);
+
 const BATTLE_BGS = [IMG.bg.battleOcean, IMG.bg.battleDesert, IMG.bg.battleIce] as const;
 const ENEMY_SHIPS = [IMG.ships.enemyA, IMG.ships.enemyB, IMG.ships.enemyC] as const;
 
@@ -112,8 +124,10 @@ export const ASSET_URLS: Readonly<Record<string, string>> = {
   [IMG.ui.gunRight]: 'assets/ui/gun_right.png',
   ...Object.fromEntries(Object.entries(IMG.crawlers).map(([kind, k]) => [k, `assets/crawlers/${kind}.png`])),
   ...Object.fromEntries(Object.values(IMG.ships).map((k) => [k, `assets/ships/${k}.png`])),
+  ...Object.fromEntries(Object.entries(IMG.missions).map(([n, k]) => [k, `assets/ships/${n}.png`])),
   ...Object.fromEntries(FACTION_SHIP_KEYS.map((k) => [k, `assets/ships/${k}.png`])),
   ...Object.fromEntries(BOSS_SHIP_KEYS.map((k) => [k, `assets/ships/${k}.png`])),
+  ...Object.fromEntries(STORY_IMAGES.map((n) => [storyImageKey(n), `assets/story/${n}.jpg`])),
   ...Object.fromEntries(IMG.planets.map((k) => [k, `assets/planets/${k}.png`])),
   ...Object.fromEntries(Object.values(IMG.portraits).map((k) => [k, `assets/portraits/${k}.jpg`])),
   ...Object.fromEntries(Object.entries(IMG.icons).map(([id, k]) => [k, `assets/icons/${id}.jpg`])),
@@ -252,6 +266,11 @@ export function iconFor(id: string): string {
 /** Portrait texture key of a story sender. */
 export function portraitFor(sender: SenderId): string {
   return IMG.portraits[sender];
+}
+
+/** Portrait of a story line's sender; null for NULA (shown as a red glow). */
+export function linePortrait(sender: LineSender): string | null {
+  return sender === 'nula' ? null : IMG.portraits[sender];
 }
 
 /**

@@ -1280,3 +1280,165 @@ score), swarm spawning, carrier drone launch, contact phase and save migration.
 ### Tests
 bosses.ts (boss planets, tiers, defs), boss flow in battle (intro phase, generators, core, enrage,
 barrage timing and reset, escorts, scoring, win/lose), save migration.
+
+## v12: story that guides the player (STORY.md is the script)
+
+`STORY.md` holds the world, characters and every line (hr + en). Implement it as follows.
+
+### Texts
+- `src/locales/<lang>/story.json` gets keys (from the STORY.md tables, exact wording):
+  `story.prologue.1..6`, `story.chapter.<skill>.1..3`, `story.chapter.<skill>.title`
+  (e.g. "Poglavlje 1: Gusari s ruba" / "Chapter 1: Raiders of the Rim"; typing "Obuka" / "Training",
+  mixed "Završno poglavlje: Srce Statike" / "Final chapter: Heart of the Static"),
+  `story.drip.<skill>.1..3`, `story.beacon.<faction>`, `story.ending.1..5`,
+  `story.sender.nula` ("NULA"), sender of each line (`...from` keys or a table in core/story.ts),
+  `codex.<id>.title` / `codex.<id>.text` (ids: lattice, static, dawn, tarrow, kito, abacus, raider,
+  hive, machine, void, nula; one or two short sentences each, hr + en).
+- Update the old `story.system.<skill>.text` lines so nothing contradicts STORY.md (the division line
+  must not say the admiral disappeared; Tarrow is never missing). `story.sender.tarrow` = "Admiralica
+  Mara Tarrow" / "Admiral Mara Tarrow", `story.sender.kito` = "Glavni inženjer Kito Ren" / "Chief
+  engineer Kito Ren".
+- Voice clips (English, already generated): `assets/voice/en/<key>.wav` for every line key above;
+  use `voiceUrlFor(key, locale)` (hr falls back to the en clip, subtitles stay in the locale).
+
+### Cutscene scene (`src/scenes/CutsceneScene.ts`)
+- Data: `{ panels: {image, sender, key}[], title?: string, onDone: scene + data to go to }`.
+- Each panel: full-screen image (`story/<name>.jpg`, slow Ken Burns zoom 1.0→1.06 over the panel,
+  dark vignette), a subtitle bar at the bottom (sender portrait + name in the accent colour, the line in
+  the numeral font, typewriter reveal ~35 chars/s), its voice clip, radio chirp on start. Optional
+  chapter title card first (big caps title, 1.6 s, fade).
+- Advance: click / Enter / Space → finish the typewriter, second press → next panel. Auto-advance when
+  the voice clip ends + 1.2 s (or after max(3.5 s, 60 ms × characters) without a clip).
+  "Preskoči / Skip" button top-right ends the whole cutscene. Crossfade 400 ms between panels.
+- Music: menu ambience, quieter (or a soft drone); NULA's line (nula sender) uses a red subtitle and
+  `alienChatter`.
+- Image fallback: if a panel image is missing, use bg_starmap with the same subtitle (never break).
+
+### When the story plays
+1. **Prologue**: first time the player presses Start (KRENI) with `save.story.seen` lacking `prologue`
+   → Cutscene(prologue_1..6) → then (as now) the star map. Mark `prologue` seen (+ unlock codex
+   lattice, static, dawn, tarrow, kito, abacus).
+2. **Chapter briefing**: replaces the old intro-in-the-first-call: the first time the star map is
+   shown with the location in a skill whose chapter is not seen → Cutscene(title + ch image for all 3
+   lines: `story/ch_<skill>`) → back to the star map; mark seen (keep using `save.story.seen`, key
+   `chapter:<skill>`; old saves that already saw `<skill>` skip the chapter). Negatives unlocks codex
+   `nula`.
+3. **Radio drip**: on returning to the star map after a win, if the number of wins in that skill
+   (count won planets of that skill) just reached 1, 3 or 6 and that drip is not seen → show it as a
+   map radio call (existing CallCard style, sender portrait, voice), mark `drip:<skill>.<n>` seen.
+4. **Beacon relit**: after a boss win, Results gets a "SVJETIONIK UPALJEN / BEACON RELIT" line with the
+   sector name; back on the star map a short beacon animation plays on that sector (golden flare +
+   ring expanding, 1.5 s, warm chime) and the `story.beacon.<faction>` radio line.
+5. **Ending**: after the final boss win, Results → Cutscene(ending_1..5) → star map (free play).
+   Save `story.seen` gets `ending`. Menu shows a small "★" next to the title after the ending.
+6. **Codex (Dnevnik)**: new menu button "DNEVNIK / LOG" → `CodexScene`: left list of unlocked entries
+   (characters, world, factions — factions unlock on first contact from v10 `save.contacts`), right the
+   entry text with an image (portrait / faction scout image / story image); second tab "PORUKE /
+   MESSAGES" listing every seen story line in order with a replay button (voice). Locked entries show
+   "???".
+
+### Star map guidance
+- Top-left under the sector name: beacon counter with a small beacon icon: "Svjetionici 3 / 25"
+  (boss sectors defeated / all boss sectors).
+- One objective line under it, accent colour: "Cilj: <goal>" where goal is
+  - not every planet of the current system won → "Oslobodi sustav <system>" / "Free the <system> system",
+  - boss planet of the sector available and not beaten → "Sruši bossa: <boss name>" / "Defeat the boss: …",
+  - sector boss beaten → "Leti u sljedeći sektor" / "Fly to the next sector".
+- Sectors whose boss is beaten show a small golden beacon glyph on the galaxy view.
+
+### Assets
+- Story images: `art-src/story_<name>.png` → `public/assets/story/<name>.jpg` (1280x720, quality 82),
+  names: prologue_1..6, ch_<skill> (8), ending_1..5. Process like other backgrounds; optional (skip
+  quietly if missing).
+
+### Tests
+Story triggers (prologue once, chapter per skill, drip thresholds, ending after final boss), save
+migration of story seen keys, codex unlock rules, objective line choice, locale completeness (every
+story/codex key exists in hr and en; every line ≤ 90 chars).
+
+## v13: liberated sectors and mission types (replaces every beacon idea in v12)
+
+### Liberation (the campaign goal)
+- A sector is **free** when its warlord (v11 boss) is defeated (`save.bossesDefeated`). Typing
+  sectors count as free from the start; the core is freed by the final boss.
+- Galaxy view: sectors held by the Static get a slow red static haze over their disc
+  (faction-tinted red, subtle noise shimmer); free sectors a calm blue tint and a small shield glyph.
+- Star map HUD top-left: "Oslobođeno 3 / 25" / "Freed 3 / 25" (boss sectors defeated / all boss
+  sectors), then the objective line (pure function `objectiveFor(save)`):
+  current system not fully won → "Oslobodi sustav <name>"; warlord available → "Sruši gospodara
+  rata: <boss name>"; sector free → "Leti u sljedeći sektor".
+- After a warlord win: Results headline "SEKTOR OSLOBOĐEN" + sector name; back on the map the
+  sector's red haze dissolves outward over 1.5 s into blue with a rising chime, then the
+  `story.freed.<faction>` radio line (sender per STORY.md, voiced).
+- Boss naming in texts: "gospodar rata" / "warlord" (keep boss names).
+
+### Mission types (each planet is one distinct mission)
+`MissionType = 'defend' | 'convoy' | 'rescue' | 'minefield' | 'ace' | 'warlord'` in pure
+`core/missions.ts`: `missionFor(planetId)` deterministic from the planet id hash, so a planet always
+has the same mission; the boss planet is `warlord`; typing sectors only `defend`/`minefield`; within
+one system no two neighbouring planets share a type; `defend` at most 40 % of a sector. (Typing sectors
+have only two types, so they alternate minefield/defend: the no-repeat rule wins there and they stay at most
+half defend. The first planet of every other sector is `defend`, a gentle start of each chapter.) Each mission
+has a name and one objective line (`mission.<type>.name`, `mission.<type>.goal`, hr+en, ≤ 50 chars),
+shown on the call card, at battle start (banner under the wave text) and on Results.
+Every mission keeps 3 waves, the same scheduler/practice, enemy classes (v10), hull/boarding (v6).
+
+| type | what is on screen | win | lose (besides boarding lost) |
+|---|---|---|---|
+| defend | today's battle (domes) | survive 3 waves | all domes destroyed |
+| convoy | no domes; a freighter (big sprite, hp 5 pips) crawls left→right along y≈560 over the mission; enemies that reach y≥520 shoot it instead of a dome (1 hp each) | freighter reaches the right edge (after wave 3 is cleared it speeds up and leaves) | freighter hp 0 |
+| rescue | domes stay; escape pods (small capsule sprite with a tag) drift across the middle band; answering a pod's problem tractors it to the ship (+score, counter "Spašeno 4 / 6"); enemies pick off pods that reach the far edge | rescue ≥ half the pods and survive | all domes destroyed |
+| minefield | no enemy fire and no domes; mines (spiked sphere sprite, red blink) drift down toward the ship; a mine reaching the bottom hits the hull (shipHit) instead of a dome; some mines are "chain" mines (2 problems) | clear all 3 waves | hull 0 → boarding (existing) |
+| ace | normal waves, plus one enemy ace (gunship look with gold trim, own name) that appears 3× per mission for 6 s at a random spot, then warps out; its tag shows a harder problem from the sector; each hit damages it (3 hp total) | survive 3 waves (ace killed = big bonus + medal hook) | all domes destroyed |
+| warlord | v11 boss mission | v11 | v11 |
+
+- Core: `BattleConfig.mission` drives a small per-type rule module (`core/missions.ts` exports
+  pure helpers; battle.ts dispatches). Pods, mines, freighter and ace are targets matched like enemies
+  (lowest rule; pods/mines at their y).
+- Presentation: each type has its own visual identity: freighter with convoy lights, pods with tractor
+  beam on rescue, mines with red blink and a proximity alarm, ace intro banner ("AS: <name>") with a
+  radio taunt, warlord as v11. New sprites via the art pipeline (`ships/freighter.png`, `ships/pod.png`,
+  `ships/mine.png`, `ships/ace.png`), optional with tinted fallbacks.
+- Call card / star map: planet shows a small mission icon (shield, freighter, capsule, mine, crosshair,
+  skull-free red triangle for warlord) and the mission name.
+- Results: mission-specific line (e.g. "Konvoj je stigao", "Spašeno 5 / 6").
+
+### Tests
+missionFor (determinism, warlord on boss planet, no neighbour repeats, defend ≤ 40 %), each mission
+type's win/lose rules and scoring in the sim, objectiveFor, liberation counting, locale completeness.
+
+## v14: dramatic warlord arrival (rift jump)
+
+The warlord no longer slides in. Its arrival is an 8–9 s event in the style of a big ship's
+hyperspace/wormhole exit: an anomaly appears, grows, and the ship is torn out of it.
+`bossIntro` phase stays; the scene calls `endBossIntro()` only when the sequence is over (≈ 11 s
+total incl. the warning banner). Skippable: none (it is short and builds tension); keypad input is
+ignored during it.
+
+Sequence (t from the start of wave 3, all values tunable constants in `src/fx/BossArrival.ts`):
+1. 0.0 s — the escorts stop spawning; music fades to a low drone; Kito on the radio
+   (`battle.boss.anomaly`, "Anomalija u prostoru! Nešto veliko dolazi." / "Spatial anomaly!
+   Something big is coming."). A tiny flickering point of faction-coloured light at the boss position.
+2. 0.5–7.5 s — the rift grows (ease-in): swirling spiral arms of energy (faction colour with white
+   core, additive), concentric rings rotating in opposite directions, crackling lightning arcs
+   between the arms, star/debris particles pulled inward and stretched toward the centre,
+   a dark core that deepens. Space bends: camera barrel/distortion postFX pulsing stronger over time
+   (Phaser `cameras.main.postFX.addBarrel`; fall back to scale pulsing of the starfield if FX is not
+   available). Camera shake ramps from 0 to medium. The red edge vignette pulses in time.
+3. 7.5 s — flash (white, 120 ms) + expanding shockwave ring + heavy shake; the boss bursts out of the
+   rift: scales 0.15 → 1 with an overshoot over 700 ms, with a motion-streak trail behind it (stretched
+   copies fading); the rift collapses into the ship (shrink + implode particles).
+4. 8.3 s — WARNING banner + boss name (existing), then the boss taunt, then Tarrow's intro line,
+   music switches to the boss track. 11 s → `endBossIntro()`.
+
+Sound (synthesized in `audio/` like the rest; new `Sfx.riftOpen(durationSec)`, `Sfx.riftEmerge()`):
+- eerie, alien, unsettling — think of the whale-song groans and metallic screeching of a hostile
+  alien ship pulling you out of hyperspace: a deep sub-bass swell rising in pitch; slow FM "groans"
+  that bend down a minor second; dissonant metallic partials (inharmonic bell/bowed-metal) fading in
+  and out; a filtered noise vortex whoosh whose cutoff rises with the rift; occasional crackles synced
+  with the lightning; everything through the long dark reverb. It must build continuously for the full
+  duration and cut to silence for ~150 ms just before the emerge.
+- emerge: a huge low boom + a reversed-cymbal-like rush into it + a metallic shriek tail.
+
+Same arrival for every warlord; colour from the faction; the final boss gets a longer (10 s) and
+redder version with a second, larger set of arms.

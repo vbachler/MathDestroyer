@@ -1,20 +1,27 @@
 import Phaser from 'phaser';
 import { app } from '../app';
 import { bossFor } from '../core/bosses';
-import { SYSTEMS, planetById, sectorById, sectorOfPlanet, systemById } from '../core/content';
+import { SYSTEMS, planetById, sectorById, systemById } from '../core/content';
 import { WORLD_H, WORLD_W, planetHold } from '../core/galaxy';
+import { factionForSector } from '../core/enemies';
 import { masteryBand, planetMastery } from '../core/mastery';
-import { callFor, markSeen, sectorCalls } from '../core/story';
-import type { Call } from '../core/story';
+import { missionFor } from '../core/missions';
+import {
+  FREED_SENDERS, FREE_TOTAL, callFor, freedCount, freedKey, lineSender, markStorySeen, nextCutscene, objectiveFor, pendingDrip,
+  sectorCalls,
+} from '../core/story';
+import type { Call, Objective } from '../core/story';
 import type { SystemDef } from '../core/types';
-import { IMG, bossVoiceUrlFor, planetImageFor, portraitFor, voiceUrlFor } from '../fx/assets';
+import { IMG, bossVoiceUrlFor, linePortrait, planetImageFor, portraitFor, voiceUrlFor } from '../fx/assets';
 import { addBackdrop, addShade } from '../fx/backdrop';
-import { GalaxyView } from '../fx/GalaxyView';
+import { FREED_ANIM_MS, FREE_BLUE, GalaxyView } from '../fx/GalaxyView';
 import {
   CARD_ANCHORS, MAX_PENDING_CALLS, VIEW_H, VIEW_W, anchorCard, callDelayMs, circleHitsRect, clamp, edgeX, edgeY,
-  isDrag, isIntroCall, pickCall, smooth, zoomAt,
+  isDrag, pickCall, smooth, zoomAt,
 } from '../fx/mapLayout';
+import { RadioLine } from '../fx/RadioLine';
 import { SystemView } from '../fx/SystemView';
+import { cutsceneData } from './CutsceneScene';
 import { WarpStreaks } from '../fx/WarpStreaks';
 import { CallCard } from '../ui/CallCard';
 import { GlyphButton } from '../ui/GlyphButton';
@@ -23,13 +30,16 @@ import { capsStyle, numeralStyle } from '../ui/TextStyles';
 import { percentText } from '../ui/format';
 import { drawCreditGlyph } from '../ui/hudGlyphs';
 import {
-  drawChevron, drawGalaxyGlyph, drawHangarGlyph, drawKindGlyph, drawMenuGlyph, drawReportGlyph, drawSystemGlyph,
+  drawChevron, drawFreeGlyph, drawGalaxyGlyph, drawHangarGlyph, drawKindGlyph, drawMenuGlyph, drawReportGlyph, drawSystemGlyph,
   kindColor,
 } from '../ui/mapGlyphs';
 import { cssColor, sectorColors } from '../ui/mapPalette';
-import { BAND_COLORS, CSS, DEPTH, LETTER_SPACING, SIZES, SPACING } from '../ui/theme';
+import { BAND_COLORS, COLORS, CSS, DEPTH, LETTER_SPACING, SIZES, SPACING } from '../ui/theme';
 
 type Mode = 'system' | 'galaxy' | 'busy' | 'leaving';
+
+/** Results passes `afterWin` after a won mission (v12 radio drip). */
+export interface StarMapSceneData { afterWin?: boolean; freed?: string; }
 
 /** Jump across the map, ms. */
 const TRAVEL_MS = 1500;
@@ -83,6 +93,13 @@ export class StarMapScene extends Phaser.Scene {
   private toggle!: GlyphButton;
   private systemName!: Phaser.GameObjects.Text;
   private sectorName!: Phaser.GameObjects.Text;
+  private objective!: Phaser.GameObjects.Text;
+  /** "Freed 3 / 25" with its shield glyph (v13). */
+  private freedText!: Phaser.GameObjects.Text;
+  private freedGlyph!: Phaser.GameObjects.Graphics;
+  private radio: RadioLine | null = null;
+  /** True while create() handed over to a story cutscene (the scene is not built). */
+  private redirecting = false;
   private edge!: Phaser.GameObjects.Graphics;
   private edgeZones: Phaser.GameObjects.Zone[] = [];
   private edgeCalls: Array<Call | null> = [];
@@ -110,7 +127,10 @@ export class StarMapScene extends Phaser.Scene {
     super('StarMap');
   }
 
-  create(): void {
+  create(data?: StarMapSceneData): void {
+    // v12: a due story cutscene (the ending, or the chapter of the location's skill) plays first.
+    this.redirecting = this.startStoryIfDue();
+    if (this.redirecting) return;
     this.mode = 'system';
     this.pending = [];
     this.delivered = 0;
@@ -164,6 +184,8 @@ export class StarMapScene extends Phaser.Scene {
       this.input.off(Phaser.Input.Events.POINTER_WHEEL, this.onWheel, this);
       this.setHoverCursor(false);
       this.card.silence();
+      this.radio?.clear();
+      this.radio = null;
       this.warp?.destroy();
       this.warp = null;
       this.camTween = null;
@@ -172,9 +194,92 @@ export class StarMapScene extends Phaser.Scene {
     app.sfx.startAmbience('map');
     this.cameras.main.fadeIn(350);
     this.enterSystem(this.currentSystem(), true);
+    this.radio = new RadioLine(this, VIEW_W / 2 - 116, 14, DEPTH.overlay);
+    // Phaser keeps the last start data when a later start passes none: consume the flag.
+    // A freed sector (v13) plays its liberation first; the radio drip waits for the next win then.
+    if (data?.freed) this.time.delayedCall(900, () => this.playFreed(data.freed as string));
+    else if (data?.afterWin) this.time.delayedCall(1300, () => this.playDrip());
+    this.sys.settings.data = {};
+  }
+
+  /** Starts the due story cutscene (back to the star map afterwards); false when none is due. */
+  private startStoryIfDue(): boolean {
+    const cs = nextCutscene(app.save);
+    if (!cs) return false;
+    this.scene.start('Cutscene', cutsceneData(cs, { scene: 'StarMap' }));
+    return true;
+  }
+
+  /** Radio drip after a win (v12): the next unseen line of the location's skill, once. */
+  private playDrip(): void {
+    const skill = sectorById(app.save.location.sectorId)?.skill;
+    const drip = skill ? pendingDrip(app.save, skill) : null;
+    if (!drip || !this.radio || this.mode === 'leaving') return;
+    app.save = markStorySeen(app.save, drip.seen);
+    app.persist();
+    const sender = lineSender(drip.key);
+    const line = app.i18n.t(drip.key);
+    this.radio.say({
+      sender: app.i18n.t(`story.senderShort.${sender}`),
+      line,
+      portrait: linePortrait(sender),
+      color: sender === 'nula' ? 0xff3a3a : COLORS.primary,
+      voiceUrls: voiceUrlFor(drip.key, app.i18n.locale),
+      volume: app.save.settings.sfxVolume,
+      showMs: Math.max(4500, 70 * line.length),
+      onShow: () => app.sfx.radioChirp(),
+    });
+  }
+
+  /**
+   * Sector freed (v13): out to the galaxy, the camera settles on the sector, its red haze dissolves
+   * outward into blue with a rising chime, the freed counter pulses, then the sector's radio line.
+   */
+  private playFreed(sectorId: string): void {
+    const sector = sectorById(sectorId);
+    if (!sector || this.mode !== 'system' || !this.radio) return;
+    this.enterGalaxy(false);
+    const g = this.galaxy;
+    this.mode = 'busy';
+    const zoom = clamp(Math.min(VIEW_W, VIEW_H) / (sector.radius * 3.2), g.fit.zoom, g.maxZoom);
+    this.animateCamera(sector.x, sector.y, zoom, 900, () => {
+      this.mode = 'galaxy';
+      g.playFreed(sectorId);
+      app.sfx.freedChime();
+      this.tweens.add({ targets: this.freedText, scale: { from: 1.35, to: 1 }, delay: FREED_ANIM_MS * 0.6, duration: 600, ease: 'Back.easeOut' });
+      this.time.delayedCall(FREED_ANIM_MS + 300, () => this.sayFreed(sector.id));
+    });
+  }
+
+  private sayFreed(sectorId: string): void {
+    if (!this.radio || this.mode === 'leaving') return;
+    const faction = factionForSector(sectorId);
+    const sender = FREED_SENDERS[faction];
+    const key = freedKey(faction);
+    const line = app.i18n.t(key);
+    this.radio.say({
+      sender: app.i18n.t(`story.senderShort.${sender}`),
+      line,
+      portrait: portraitFor(sender),
+      color: COLORS.primary,
+      voiceUrls: voiceUrlFor(key, app.i18n.locale),
+      volume: app.save.settings.sfxVolume,
+      showMs: Math.max(4500, 70 * line.length),
+      onShow: () => app.sfx.radioChirp(),
+    });
+  }
+
+  /** Objective text under the sector name (core/story objectiveFor decides it). */
+  private objectiveText(o: Objective | null): string {
+    if (!o) return '';
+    const { t } = app.i18n;
+    const params: Record<string, string> = { ...o.params };
+    for (const [k, key] of Object.entries(o.keyParams)) params[k] = t(key);
+    return t('meta.objective.label', { goal: t(o.key, params) });
   }
 
   update(time: number, delta: number): void {
+    if (this.redirecting) return;
     const dt = Math.min(delta, 100);
     this.updateInertia(dt);
     this.updateBackground(time, dt);
@@ -223,6 +328,9 @@ export class StarMapScene extends Phaser.Scene {
     this.systemName.setText(system.name.toUpperCase()).setVisible(true);
     this.sectorName.setText(sector ? app.i18n.t(sector.nameKey).toUpperCase() : '').setVisible(true)
       .setColor(sector ? cssColor(sectorColors(sector.hue).label) : CSS.textDim);
+    this.objective.setText(this.objectiveText(objectiveFor(app.save))).setVisible(true);
+    this.freedText.setVisible(true);
+    this.freedGlyph.setVisible(true);
 
     const root = this.systemView.root.setVisible(true);
     this.systemZoomOut = 0;
@@ -265,6 +373,7 @@ export class StarMapScene extends Phaser.Scene {
     this.toggle.setGlyph(drawSystemGlyph);
     this.systemName.setVisible(false);
     this.sectorName.setVisible(false);
+    this.objective.setVisible(false);
     if (zoomOut) this.animateCamera(g.fit.cx, g.fit.cy, g.fit.zoom, ZOOM_OUT_MS);
   }
 
@@ -371,13 +480,8 @@ export class StarMapScene extends Phaser.Scene {
     const system = this.currentSystem();
     const now = app.now();
     const calls = sectorCalls(app.save.location.sectorId, app.save, now, MAX_PENDING_CALLS);
-    let call = pickCall(calls, this.pending, system.planets.map((p) => p.id));
+    const call = pickCall(calls, this.pending, system.planets.map((p) => p.id));
     if (!call) return;
-    // The first call heard in a skill carries its intro, even when it is not the sector's first call.
-    const skill = sectorOfPlanet(call.planetId)?.skill;
-    if (skill && !app.save.story.seen.includes(skill) && !isIntroCall(call) && !this.pending.some(isIntroCall)) {
-      call = callFor(call.planetId, app.save, now);
-    }
     this.pending.push(call);
     this.systemView.setCalls(this.pending);
     if (call.kind === 'defend') app.sfx.alarm();
@@ -410,16 +514,17 @@ export class StarMapScene extends Phaser.Scene {
       app.sfx.alienChatter(undefined, 0.4);
     }
     this.anchorClock = ANCHOR_CHECK_MS;
-    // A boss planet's call carries the boss line (skill intros keep their own text).
+    // A boss planet's call carries the boss line; every card shows the planet's mission (v13).
     const boss = bossFor(planet.id);
-    const bossLine = boss !== null && !isIntroCall(call);
+    const bossLine = boss !== null;
+    const type = missionFor(planet.id);
     const messageKey = bossLine && boss ? `battle.boss.${boss.faction}.call` : call.storyKey;
     this.card.open({
       kind: call.kind,
       portrait: portraitFor(bossLine ? 'tarrow' : call.sender),
-      sender: t(`story.sender.${bossLine ? 'tarrow' : call.sender}`),
+      sender: t(`story.senderShort.${bossLine ? 'tarrow' : call.sender}`),
       message: bossLine ? t(messageKey) : t(call.storyKey, call.params),
-      bossTag: boss ? t('battle.boss.tag') : null,
+      mission: { type, name: t(`mission.${type}.name`), goal: t(`mission.${type}.goal`) },
       planetTexture: planetImageFor(planet.id),
       planetName: planet.name,
       mastery: m,
@@ -446,18 +551,11 @@ export class StarMapScene extends Phaser.Scene {
     if (circleHitsRect(rect, x, y, r)) this.card.slideTo(CARD_ANCHORS[anchorCard(x, y, r)]);
   }
 
-  /** GO: marks a skill intro as seen, jumps to another system of the sector if needed, then the FTL jump. */
+  /** GO: jumps to another system of the sector if needed, then the FTL jump. */
   private go(call: Call): void {
     if (this.mode !== 'system') return;
     const planet = planetById(call.planetId);
     if (!planet) return;
-    if (isIntroCall(call)) {
-      const skill = sectorOfPlanet(planet.id)?.skill;
-      if (skill) {
-        app.save = markSeen(app.save, skill);
-        app.persist();
-      }
-    }
     this.closeCard();
     if (planet.systemId === app.save.location.systemId) {
       this.launch(planet.id);
@@ -624,7 +722,14 @@ export class StarMapScene extends Phaser.Scene {
       this.returnToSystem();
       return;
     }
-    this.travelTo(index, () => this.enterSystem(target, true));
+    this.travelTo(index, () => {
+      // Arriving in a sector of a new skill plays its chapter first.
+      if (this.startStoryIfDue()) {
+        this.mode = 'leaving';
+        return;
+      }
+      this.enterSystem(target, true);
+    });
   }
 
   private handleKey(ev: KeyboardEvent): void {
@@ -704,6 +809,16 @@ export class StarMapScene extends Phaser.Scene {
     this.sectorName = this.add.text(SPACING.l, HUD_Y + 47, '', capsStyle({
       fontSize: `${SIZES.small}px`, color: CSS.textDim, letterSpacing: LETTER_SPACING.caps,
     })).setOrigin(0, 0.5).setDepth(DEPTH.hud).setAlpha(0.8);
+    // Liberation (v13): the freed counter with its shield, then the objective.
+    this.freedGlyph = this.add.graphics().setDepth(DEPTH.hud);
+    drawFreeGlyph(this.freedGlyph, SPACING.l + 6, HUD_Y + 68, 12, FREE_BLUE, 1);
+    this.freedText = this.add.text(SPACING.l + 18, HUD_Y + 68,
+      app.i18n.t('meta.liberation.freed', { freed: freedCount(app.save), total: FREE_TOTAL }).toUpperCase(), capsStyle({
+        fontSize: `${SIZES.label}px`, color: cssColor(FREE_BLUE), letterSpacing: LETTER_SPACING.caps,
+      })).setOrigin(0, 0.5).setDepth(DEPTH.hud);
+    this.objective = this.add.text(SPACING.l, HUD_Y + 88, '', capsStyle({
+      fontSize: `${SIZES.label}px`, color: CSS.primary, letterSpacing: LETTER_SPACING.caps,
+    })).setOrigin(0, 0.5).setDepth(DEPTH.hud);
 
     const step = GLYPH_BTN + 8;
     const right = VIEW_W - SPACING.l - GLYPH_BTN / 2;

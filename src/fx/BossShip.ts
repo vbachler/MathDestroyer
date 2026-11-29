@@ -195,11 +195,18 @@ export class BossShip extends Phaser.GameObjects.Container {
     });
   }
 
-  /** Slides in from above the screen over `ms`. */
-  playIntro(ms: number): this {
-    this.y = -260;
-    this.scene.tweens.add({ targets: this, y: BOSS_SCREEN_Y, duration: ms, ease: 'Cubic.easeOut' });
-    return this;
+  /**
+   * A flat copy of the hull (no engines, glows or tags) tinted `tint`, additive, at the boss
+   * position and scale; the caller owns it (arrival motion trail and white-hot flash).
+   */
+  silhouette(tint: number): Phaser.GameObjects.Container {
+    const scene = this.scene;
+    const c = scene.add.container(this.x, this.y + this.bobY).setScale(this.scaleX, this.scaleY);
+    for (const h of this.hullParts) {
+      c.add(scene.add.image(h.x, h.y, h.texture.key, h.frame.name)
+        .setScale(h.scaleX, h.scaleY).setRotation(h.rotation).setTint(tint).setBlendMode(Phaser.BlendModes.ADD));
+    }
+    return c;
   }
 
   /** Generators at sim x (screen x = sim x), with their problems; the dome rises. */

@@ -78,8 +78,11 @@ describe('locale files', () => {
     });
 
     it(`${name}.json keys are prefixed with "${name}." and values are non-empty`, () => {
+      // story.json also holds the codex entries (`codex.<id>.title/text`, ARCHITECTURE.md v12);
+      // battle.json the mission texts (`mission.<type>.*`, v13).
+      const prefixes = name === 'story' ? ['story.', 'codex.'] : name === 'battle' ? ['battle.', 'mission.'] : [`${name}.`];
       for (const [k, v] of Object.entries({ ...hr, ...en })) {
-        expect(k.startsWith(`${name}.`)).toBe(true);
+        expect(prefixes.some((p) => k.startsWith(p)), k).toBe(true);
         expect(typeof v).toBe('string');
         expect(v.trim().length).toBeGreaterThan(0);
       }

@@ -10,6 +10,13 @@ import {
 import type { EnemyClass, Faction } from './enemies';
 import { headStartUpgradeCount, hullBonusHp, moduleTier, targetingMultiplier } from './economy';
 import { classify, fastThresholdMs, isMastered } from './mastery';
+import {
+  ACE_APPEARANCES, ACE_ARRIVE_SHARE, ACE_BONUS, ACE_HP, ACE_LINGER_MS, ACE_POINTS_MULT, ACE_SIZE, ACE_STAY_MS, ACE_Y_MAX, ACE_Y_MIN,
+  CHAIN_MINE_SIZE, CONVOY_HP_POINTS, CONVOY_SHOT_Y, FREIGHTER_EXIT_SPEED, FREIGHTER_EXIT_X, FREIGHTER_HP, FREIGHTER_SPEED,
+  FREIGHTER_START_X, FREIGHTER_Y, MINE_SIZE, MINE_SPEED, PODS_PER_WAVE, POD_CROSS_MS, POD_POINTS, POD_X_FROM, POD_X_TO,
+  POD_Y_MAX, POD_Y_MIN, aceNameFor, chainMineChance, factDifficulty, freighterTargetX, podSpawnShare, podsNeeded,
+} from './missions';
+import type { MissionType } from './missions';
 import type { Outcome } from './mastery';
 import { createRng } from './rng';
 import type { Rng } from './rng';
@@ -70,8 +77,12 @@ export const baseSpeed = (w: number, speedScale = 1): number => (20 + 3 * w) * s
 export const armedChance = (w: number): number => ARMED_CHANCE[Math.min(Math.max(1, w), ARMED_CHANCE.length) - 1];
 /** Time an armed enemy needs from charge 0 to firing. */
 export const chargeMs = (speedScale = 1): number => CHARGE_MS / speedScale;
+/** What an enemy-like target is: a ship (v10 classes), a mine (minefield) or the ace (v13). */
+export type EnemyRole = 'ship' | 'mine' | 'ace';
+
 export interface Enemy {
   id: number; fact: Fact; lane: number; x: number; y: number;
+  role: EnemyRole;
   speed: number;            // px per second, already including modifiers
   spawnedAt: number;        // sim time ms
   /** Sim time the current problem appeared (spawnedAt, later the time of the last armour hit). */
@@ -139,6 +150,16 @@ export function generatorXs(n: number): number[] {
   return Array.from({ length: n }, (_, i) => BOSS_X + (i - (n - 1) / 2) * gap);
 }
 
+// ---- Mission types (v13) ----
+/** The convoy's freighter: crawls left to right; enemies that reach CONVOY_SHOT_Y shoot it. */
+export interface Freighter { x: number; y: number; hp: number; maxHp: number; leaving: boolean; }
+/** An escape pod (rescue): drifts across the middle band; answering its problem tractors it in. */
+export interface Pod { id: number; fact: Fact; factAt: number; spawnedAt: number; x: number; y: number; vx: number; }
+/** Rescue counters. */
+export interface RescueState { total: number; saved: number; lost: number; needed: number; }
+/** The ace: hp shared over its appearances. */
+export interface AceState { name: string; hp: number; maxHp: number; appearances: number; down: boolean; }
+
 /** Result of a boarding fight, handed back by the boarding scene. */
 export interface BoardingResult { repelled: boolean; records: AnswerRecord[]; kills: number; }
 
@@ -170,6 +191,15 @@ export interface BattleState {
   contact: { key: string; enemy: Enemy } | null;
   /** The boss of a boss mission's last wave (null before it and on other planets). */
   boss: BossState | null;
+  /** The mission type (v13); 'warlord' only on a boss planet. */
+  mission: MissionType;
+  /** Convoy only. */
+  freighter: Freighter | null;
+  /** Rescue only: pods on the field and the counters. */
+  pods: Pod[];
+  rescue: RescueState | null;
+  /** Ace mission only. */
+  ace: AceState | null;
 }
 
 export type BattleEvent =
@@ -209,6 +239,22 @@ export type BattleEvent =
   | { type: 'bossBarrage'; hull: number }
   /** Core destroyed; `points` is the defeat bonus. Followed by `won`. */
   | { type: 'bossDefeated'; boss: BossState; points: number }
+  /** Convoy: an enemy reached the shot line and hit the freighter (`hp` left; 0 is followed by `lost`). */
+  | { type: 'freighterHit'; enemy: Enemy; hp: number }
+  | { type: 'freighterRepair'; hp: number }
+  /** Convoy: wave 3 cleared, the freighter speeds off; `won` follows when it is out. `points`: hp bonus. */
+  | { type: 'convoyLeaving'; points: number }
+  /** Rescue. */
+  | { type: 'podSpawn'; pod: Pod }
+  | { type: 'podRescued'; pod: Pod; points: number; saved: number }
+  | { type: 'podLost'; pod: Pod; lost: number }
+  /** Minefield: a mine reached the ship (`hull` left; 0 is followed by `breach`). */
+  | { type: 'mineBlast'; enemy: Enemy; hull: number }
+  /** Ace: it warps in (`appearance` 1..3), takes a hit, goes down, or warps out. */
+  | { type: 'aceArrive'; enemy: Enemy; appearance: number }
+  | { type: 'aceHit'; enemy: Enemy; hpLeft: number; points: number }
+  | { type: 'aceDown'; enemy: Enemy; points: number }
+  | { type: 'aceEscape'; enemy: Enemy }
   | { type: 'won' } | { type: 'lost' };
 
 /** One recorded answer, applied to mastery by the caller after the mission. `factId` holds the
@@ -231,6 +277,9 @@ export interface BattleConfig {
   /** Enemy types met already (save.contacts, keys `faction:class`). A spawn of any other type
    *  opens phase 'contact'. Omitted: no contact cards. */
   contacts?: readonly string[];
+  /** Mission type (v13, missionFor in the scene). Omitted: 'warlord' on a boss planet, else 'defend'.
+   *  'warlord' on a planet without a boss plays as 'defend'; another type on a boss planet has no boss. */
+  mission?: MissionType;
 }
 
 /** "Lowest" target = closest to the planet = greatest y (ties: oldest id). */
@@ -239,6 +288,8 @@ function lowest<T extends { id: number; y: number }>(targets: readonly T[]): T |
   for (const e of targets) if (!best || e.y > best.y || (e.y === best.y && e.id < best.id)) best = e;
   return best;
 }
+
+const rescueState = (total: number): RescueState => ({ total, saved: 0, lost: 0, needed: podsNeeded(total) });
 
 export class BattleSim {
   readonly state: BattleState;
@@ -271,6 +322,9 @@ export class BattleSim {
   private swarm = { lane: 0, left: 0, timerMs: 0 };
   /** The boss of this planet (null: not a boss planet). Fought in the last wave. */
   private readonly bossDef: BossDef | null;
+  /** Rescue: pods launched in the current wave. Ace: whether it came in the current wave. */
+  private podsThisWave = 0;
+  private aceThisWave = false;
 
   constructor(cfg: BattleConfig) {
     this.config = cfg;
@@ -284,7 +338,10 @@ export class BattleSim {
     this.faction = factionForSector(sectorId);
     this.unlocked = unlockedClasses(sectorId);
     this.contacts = cfg.contacts ? new Set([...INITIAL_CONTACTS, ...cfg.contacts]) : null;
-    this.bossDef = bossFor(cfg.planetId, this.speedScale);
+    const boss = bossFor(cfg.planetId, this.speedScale);
+    const asked = cfg.mission ?? (boss ? 'warlord' : 'defend');
+    const mission: MissionType = asked === 'warlord' && !boss ? 'defend' : asked;
+    this.bossDef = mission === 'warlord' ? boss : null;
     this.targetingMult = targetingMultiplier(moduleTier(cfg.modules, 'targeting'));
     const maxHp = BASE_DOME_HP + hullBonusHp(moduleTier(cfg.modules, 'hull'));
     this.state = {
@@ -310,6 +367,12 @@ export class BattleSim {
       boardings: 0,
       contact: null,
       boss: null,
+      mission,
+      freighter: mission === 'convoy'
+        ? { x: FREIGHTER_START_X, y: FREIGHTER_Y, hp: FREIGHTER_HP, maxHp: FREIGHTER_HP, leaving: false } : null,
+      pods: [],
+      rescue: mission === 'rescue' ? rescueState(PODS_PER_WAVE * Math.max(1, cfg.totalWaves)) : null,
+      ace: mission === 'ace' ? { name: aceNameFor(cfg.planetId), hp: ACE_HP, maxHp: ACE_HP, appearances: 0, down: false } : null,
     };
     this.effects = upgradeEffects(this.state.ownedUpgrades);
     if (this.effects.turretCooldownMs !== null) this.state.autoTurretCooldownMs = this.effects.turretCooldownMs;
@@ -388,9 +451,11 @@ export class BattleSim {
     if (s.phase === 'spawning') this.stepSpawn(dt, ev);
     if (s.phase !== 'spawning') return;   // a new contact pauses the field at once
     for (const e of s.enemies) e.y += (e.speed * dt) / 1000;
+    for (const p of s.pods) p.x += (p.vx * dt) / 1000;
     this.stepImpacts(ev);
     if (s.phase === 'spawning') this.stepCharge(dt, ev);
     if (s.phase === 'spawning') this.stepBoss(dt, ev);
+    if (s.phase === 'spawning') this.stepMission(dt, ev);
     if (s.phase === 'spawning') this.checkWaveEnd(ev);
   }
 
@@ -550,6 +615,154 @@ export class BattleSim {
     ev.push({ type: 'won' });
   }
 
+  // ---------------------------------------------------------------- mission types (v13)
+
+  /** Share of the current wave's queue already spawned (0..1). */
+  private waveShare(): number {
+    return this.queue.length === 0 ? 1 : this.queueIndex / this.queue.length;
+  }
+
+  /** Per-type rules each step: the freighter's crawl, pods launching and leaving, the ace coming and going. */
+  private stepMission(dt: number, ev: BattleEvent[]): void {
+    const s = this.state;
+    if (s.freighter) this.stepFreighter(dt, ev);
+    if (s.rescue) this.stepPods(ev);
+    if (s.ace) this.stepAce(ev);
+  }
+
+  /** The freighter follows the mission's progress (never past FREIGHTER_HOLD_X before it leaves). */
+  private stepFreighter(dt: number, ev: BattleEvent[]): void {
+    const s = this.state;
+    const f = s.freighter;
+    if (!f) return;
+    if (f.leaving) {
+      f.x += (FREIGHTER_EXIT_SPEED * this.speedScale * dt) / 1000;
+      if (f.x >= FREIGHTER_EXIT_X) {
+        s.phase = 'won';
+        s.input = '';
+        ev.push({ type: 'won' });
+      }
+      return;
+    }
+    const target = freighterTargetX((s.wave - 1 + this.waveShare()) / s.totalWaves);
+    const step = (FREIGHTER_SPEED * this.speedScale * dt) / 1000;
+    if (f.x < target) f.x = Math.min(target, f.x + step);
+  }
+
+  /** Pods launch as the wave's queue spawns (alternating sides) and are lost past the far edge. */
+  private stepPods(ev: BattleEvent[]): void {
+    const s = this.state;
+    const r = s.rescue;
+    if (!r) return;
+    for (const p of [...s.pods]) {
+      if ((p.vx > 0 && p.x < POD_X_TO) || (p.vx < 0 && p.x > POD_X_FROM)) continue;
+      s.pods.splice(s.pods.indexOf(p), 1);
+      r.lost++;
+      this.wronged.delete(p.id);
+      this.records.push({ factId: p.fact.statId, outcome: 'missed', responseMs: s.timeMs - p.spawnedAt });
+      if (!s.missed.some((f) => f.id === p.fact.id)) s.missed.push(p.fact);
+      ev.push({ type: 'podLost', pod: p, lost: r.lost });
+    }
+    if (this.podsThisWave >= PODS_PER_WAVE || this.waveShare() < podSpawnShare(this.podsThisWave)) return;
+    const fact = this.extraFact();
+    const fromLeft = (r.saved + r.lost + s.pods.length) % 2 === 0;
+    const speed = ((POD_X_TO - POD_X_FROM) / POD_CROSS_MS) * 1000 * this.speedScale;
+    const pod: Pod = {
+      id: this.nextEnemyId++, fact, factAt: s.timeMs, spawnedAt: s.timeMs,
+      x: fromLeft ? POD_X_FROM : POD_X_TO, y: POD_Y_MIN + (POD_Y_MAX - POD_Y_MIN) * this.rng.next(),
+      vx: fromLeft ? speed : -speed,
+    };
+    this.podsThisWave++;
+    s.pods.push(pod);
+    ev.push({ type: 'podSpawn', pod });
+  }
+
+  private rescuePod(pod: Pod, base: number, ev: BattleEvent[]): void {
+    const s = this.state;
+    const r = s.rescue;
+    s.pods.splice(s.pods.indexOf(pod), 1);
+    const points = base + POD_POINTS;
+    s.score += points;
+    if (r) r.saved++;
+    ev.push({ type: 'podRescued', pod, points, saved: r?.saved ?? 0 });
+  }
+
+  /** The ace warps in once per wave (when ACE_ARRIVE_SHARE of the queue has spawned) and out after its stay. */
+  private stepAce(ev: BattleEvent[]): void {
+    const s = this.state;
+    const a = s.ace;
+    if (!a) return;
+    const here = s.enemies.find((e) => e.role === 'ace');
+    if (here) {
+      if (s.timeMs - here.spawnedAt < ACE_STAY_MS / this.speedScale + ACE_LINGER_MS) return;
+      this.removeEnemy(here);
+      this.wronged.delete(here.id);
+      ev.push({ type: 'aceEscape', enemy: here });
+      return;
+    }
+    if (a.down || this.aceThisWave || a.appearances >= ACE_APPEARANCES || this.waveShare() < ACE_ARRIVE_SHARE) return;
+    this.aceThisWave = true;
+    a.appearances++;
+    const lane = this.rng.int(0, LANE_X.length - 1);
+    const y = ACE_Y_MIN + (ACE_Y_MAX - ACE_Y_MIN) * this.rng.next();
+    const enemy: Enemy = {
+      id: this.nextEnemyId++, fact: this.aceFact(), lane, x: LANE_X[lane], y,
+      role: 'ace', speed: 0, spawnedAt: s.timeMs, factAt: s.timeMs, armed: true, charge: 0,
+      cls: 'gunship', faction: this.faction, hp: a.hp, maxHp: a.maxHp, size: ACE_SIZE,
+    };
+    s.enemies.push(enemy);
+    ev.push({ type: 'aceArrive', enemy, appearance: a.appearances });
+  }
+
+  /** The hardest of a few scheduler draws that is not on screen. */
+  private aceFact(): Fact {
+    const alive = this.aliveFactIds();
+    const pool = this.scheduler.wave(this.state.totalWaves - 1, 5).filter((f) => !alive.has(f.id));
+    if (pool.length === 0) return this.extraFact();
+    const best = pool.reduce((a, b) => (factDifficulty(b) > factDifficulty(a) ? b : a));
+    this.lastSpawnedId = best.id;
+    return best;
+  }
+
+  /** A correct answer on the ace: ACE_POINTS_MULT x points, its next (hard) problem; the last hit adds ACE_BONUS. */
+  private hitAce(ace: Enemy, base: number, ev: BattleEvent[]): void {
+    const s = this.state;
+    const a = s.ace;
+    const points = base * ACE_POINTS_MULT;
+    s.score += points;
+    ace.hp = Math.max(0, ace.hp - 1);
+    if (a) a.hp = ace.hp;
+    if (ace.hp > 0) {
+      ace.fact = this.aceFact();
+      ace.factAt = s.timeMs;
+      ev.push({ type: 'aceHit', enemy: ace, hpLeft: ace.hp, points });
+      return;
+    }
+    this.removeEnemy(ace);
+    if (a) a.down = true;
+    s.score += ACE_BONUS;
+    s.kills++;
+    ev.push({ type: 'aceDown', enemy: ace, points: points + ACE_BONUS });
+  }
+
+  /** A new mine: a chain mine (2 problems) by the wave's chance; never armed. */
+  private makeMine(fact: Fact, lane: number): Enemy {
+    const e = this.makeEnemy(fact, 'scout', lane, SPAWN_Y);
+    const chain = this.rng.next() < chainMineChance(this.state.wave);
+    e.role = 'mine';
+    e.armed = false;
+    e.speed *= MINE_SPEED;
+    e.hp = chain ? 2 : 1;
+    e.maxHp = e.hp;
+    e.size = chain ? CHAIN_MINE_SIZE : MINE_SIZE;
+    return e;
+  }
+
+  /** An extra problem (pods, the ace): a scheduler draw that is not on screen and not the last one drawn. */
+  private extraFact(): Fact {
+    return this.bossFact();
+  }
+
   /** Testing and DEV only: clears the field and jumps to the start of wave `w` (1..totalWaves). */
   skipToWave(w: number): void {
     const s = this.state;
@@ -561,6 +774,7 @@ export class BattleSim {
     s.explaining = null;
     s.contact = null;
     s.boss = null;
+    s.pods.length = 0;
     this.offerIds = [];
     this.startWaveQueue();
   }
@@ -591,7 +805,7 @@ export class BattleSim {
     const s = this.state;
     s.autoTurretCooldownMs = Math.max(0, s.autoTurretCooldownMs - dt);
     if (s.autoTurretCooldownMs > 0) return;
-    const target = lowest(s.enemies.filter((e) => isMastered(this.config.stats[e.fact.statId])));
+    const target = lowest(s.enemies.filter((e) => e.role !== 'ace' && isMastered(this.config.stats[e.fact.statId])));
     if (!target) return;   // stays ready until a mastered fact appears
     s.autoTurretCooldownMs = cooldown;
     this.wronged.delete(target.id);
@@ -648,6 +862,7 @@ export class BattleSim {
       lane,
       x: LANE_X[lane],
       y,
+      role: 'ship',
       speed: baseSpeed(s.wave, this.speedScale) * factor * this.effects.speedMult * def.speed,
       spawnedAt: s.timeMs,
       factAt: s.timeMs,
@@ -667,7 +882,7 @@ export class BattleSim {
     s.enemies.push(enemy);
     ev.push({ type: 'spawn', enemy, launchedBy });
     const key = contactKey(enemy.faction, enemy.cls);
-    if (!this.contacts || this.contacts.has(key) || s.phase !== 'spawning') return;
+    if (enemy.role !== 'ship' || !this.contacts || this.contacts.has(key) || s.phase !== 'spawning') return;
     this.contacts.add(key);
     s.phase = 'contact';
     s.contact = { key, enemy };
@@ -708,6 +923,11 @@ export class BattleSim {
     if (free.length === 0) return;
     const fact = this.nextFact();
     if (!fact) return;   // every candidate is on screen already: wait for one to go
+    if (s.mission === 'minefield') {
+      this.spawnTimerMs = spawnIntervalMs(s.wave, this.speedScale, this.density);
+      this.addEnemy(this.makeMine(fact, this.rng.pick(free)), null, ev);
+      return;
+    }
     let cls = classForSpawn(this.rng, s.wave, this.unlocked);
     if (!this.canSpawn(cls, free)) cls = 'scout';
     const big = cls === 'frigate' || cls === 'carrier';
@@ -748,17 +968,24 @@ export class BattleSim {
   private aliveFactIds(): Set<string> {
     const ids = new Set(this.state.enemies.map((e) => e.fact.id));
     for (const t of this.bossTargets()) ids.add(t.fact.id);
+    for (const p of this.state.pods) ids.add(p.fact.id);
     return ids;
+  }
+
+  /** Sim y at which an enemy hits: the convoy's shot line, else the impact line. */
+  private impactY(): number {
+    return this.state.mission === 'convoy' ? CONVOY_SHOT_Y : IMPACT_Y;
   }
 
   private stepImpacts(ev: BattleEvent[]): void {
     const s = this.state;
-    const hits = s.enemies.filter((e) => e.y >= IMPACT_Y).sort((p, q) => q.y - p.y || p.id - q.id);
+    const line = this.impactY();
+    const hits = s.enemies.filter((e) => e.y >= line).sort((p, q) => q.y - p.y || p.id - q.id);
     if (hits.length === 0) return;
     let first: Fact | null = null;
     for (const enemy of hits) {
       this.removeEnemy(enemy);
-      enemy.y = IMPACT_Y;
+      enemy.y = line;
       const domeIndex = this.domeToHit(enemy.x);
       this.wronged.delete(enemy.id);
       this.records.push({ factId: enemy.fact.statId, outcome: 'missed', responseMs: s.timeMs - enemy.spawnedAt });
@@ -767,6 +994,33 @@ export class BattleSim {
       if (s.shieldCharges > 0) {
         s.shieldCharges--;
         ev.push({ type: 'shieldBlock', enemy, domeIndex });
+        continue;
+      }
+      if (s.freighter) {
+        // Convoy: the freighter takes the shot.
+        const f = s.freighter;
+        f.hp = Math.max(0, f.hp - 1);
+        s.streak = 0;
+        ev.push({ type: 'freighterHit', enemy, hp: f.hp });
+        if (f.hp === 0) {
+          s.phase = 'lost';
+          s.input = '';
+          ev.push({ type: 'lost' });
+          return;
+        }
+        continue;
+      }
+      if (enemy.role === 'mine') {
+        // Minefield: the mine reaches the ship and blasts the hull.
+        s.hull = Math.max(0, s.hull - 1);
+        s.streak = 0;
+        ev.push({ type: 'mineBlast', enemy, hull: s.hull });
+        if (s.hull === 0) {
+          s.phase = 'boarding';
+          s.input = '';
+          ev.push({ type: 'breach' });
+          return;
+        }
         continue;
       }
       const dome = s.domes[domeIndex];
@@ -799,8 +1053,25 @@ export class BattleSim {
     // The boss wave ends with the boss (hitBoss), not with the queue.
     if (this.isBossWave()) return;
     if (s.phase !== 'spawning' || this.queueIndex < this.queue.length || s.enemies.length > 0 || this.swarm.left > 0) return;
+    if (s.freighter?.leaving) return;
+    // Rescue: every pod of the wave launched and gone; ace: it came this wave (unless it is down).
+    if (s.rescue && (this.podsThisWave < PODS_PER_WAVE || s.pods.length > 0)) return;
+    if (s.ace && !s.ace.down && !this.aceThisWave && s.ace.appearances < ACE_APPEARANCES) return;
     s.input = '';
     if (s.wave >= s.totalWaves) {
+      if (s.freighter) {
+        // The freighter speeds off; `won` when it is out (stepFreighter).
+        const points = CONVOY_HP_POINTS * s.freighter.hp;
+        s.freighter.leaving = true;
+        s.score += points;
+        ev.push({ type: 'convoyLeaving', points });
+        return;
+      }
+      if (s.rescue && s.rescue.saved < s.rescue.needed) {
+        s.phase = 'lost';
+        ev.push({ type: 'lost' });
+        return;
+      }
       s.phase = 'won';
       ev.push({ type: 'won' });
       return;
@@ -832,6 +1103,8 @@ export class BattleSim {
     this.queueIndex = 0;
     this.spawnTimerMs = WAVE_START_DELAY_MS;
     s.shieldCharges = this.effects.shieldPerWave;
+    this.podsThisWave = 0;
+    this.aceThisWave = false;
   }
 
   // ---------------------------------------------------------------- input
@@ -849,7 +1122,7 @@ export class BattleSim {
   toggleSign(): void {
     const s = this.state;
     if (s.phase !== 'spawning') return;
-    if (![...s.enemies, ...this.bossTargets()].some((e) => e.fact.answer < 0)) return;
+    if (![...s.enemies, ...this.bossTargets(), ...s.pods].some((e) => e.fact.answer < 0)) return;
     s.input = s.input.startsWith('-') ? s.input.slice(1) : `-${s.input}`;
   }
 
@@ -868,7 +1141,8 @@ export class BattleSim {
     const ev: BattleEvent[] = [];
     const enemyTarget = lowest(s.enemies.filter((e) => e.fact.answer === typed));
     const bossTarget = lowest(this.bossTargets().filter((t) => t.fact.answer === typed));
-    const target = lowest([enemyTarget, bossTarget].filter((t): t is Enemy | BossTarget => t !== undefined));
+    const podTarget = lowest(s.pods.filter((p) => p.fact.answer === typed));
+    const target = lowest([enemyTarget, bossTarget, podTarget].filter((t): t is Enemy | BossTarget | Pod => t !== undefined));
     if (target) {
       const responseMs = s.timeMs - Math.max(target.factAt, this.lastSubmitAt);
       const wasWrong = this.wronged.has(target.id);
@@ -882,6 +1156,10 @@ export class BattleSim {
       this.records.push({ factId: target.fact.statId, outcome, responseMs });
       if (bossTarget && target === bossTarget) {
         this.hitBoss(bossTarget, base, ev);
+      } else if (podTarget && target === podTarget) {
+        this.rescuePod(podTarget, base, ev);
+      } else if (enemyTarget && enemyTarget.role === 'ace') {
+        this.hitAce(enemyTarget, base, ev);
       } else if (enemyTarget && !(enemyTarget.hp > 1 && this.armorHit(enemyTarget, base, false, ev))) {
         // Each problem of a multi-hp enemy scores like a normal kill; the destroying hit gets the class bonus.
         const points = classPoints(enemyTarget.cls, base);
@@ -891,8 +1169,17 @@ export class BattleSim {
         ev.push({ type: 'kill', enemy: enemyTarget, fast, byTurret: false, points });
       }
       if (s.streak % REPAIR_STREAK === 0 && s.phase === 'spawning') {
-        const domeIndex = this.repairMostDamaged();
-        if (domeIndex >= 0) ev.push({ type: 'repair', domeIndex });
+        const f = s.freighter;
+        if (f) {
+          // Convoy: the streak patches the freighter instead of a dome.
+          if (f.hp < f.maxHp && f.hp > 0) {
+            f.hp++;
+            ev.push({ type: 'freighterRepair', hp: f.hp });
+          }
+        } else {
+          const domeIndex = this.repairMostDamaged();
+          if (domeIndex >= 0) ev.push({ type: 'repair', domeIndex });
+        }
       }
       s.input = '';
       this.lastSubmitAt = s.timeMs;
@@ -903,7 +1190,7 @@ export class BattleSim {
     s.score = Math.max(0, s.score - WRONG_PENALTY);
     s.wrongAnswers++;
     s.input = '';
-    const victim = lowest([...s.enemies, ...this.bossTargets()]);
+    const victim = lowest<Enemy | BossTarget | Pod>([...s.enemies, ...this.bossTargets(), ...s.pods]);
     if (victim && !this.wronged.has(victim.id)) {
       this.wronged.add(victim.id);
       this.records.push({

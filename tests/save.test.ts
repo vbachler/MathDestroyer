@@ -135,13 +135,19 @@ describe('save', () => {
     const { story: _drop, ...old } = defaultSave();
     expect(loadSave(memory(JSON.stringify(old))).story).toEqual({ seen: [] });
     expect(migrate({ version: 1, story: { seen: ['typing', 'typing', 3, null, 'addition'] } }).story)
-      .toEqual({ seen: ['typing', 'addition'] });
+      .toEqual({ seen: ['typing', 'addition', 'chapter:typing', 'chapter:addition'] });
     for (const bad of [null, 'x', [], { seen: 'typing' }]) {
       expect(migrate({ version: 1, story: bad }).story).toEqual({ seen: [] });
     }
     const store = memory();
     writeSave(store, { ...defaultSave(), story: { seen: ['typing'] } });
-    expect(loadSave(store).story.seen).toEqual(['typing']);
+    expect(loadSave(store).story.seen).toEqual(['typing', 'chapter:typing']);
+  });
+
+  it('story.seen v12 keys survive a round trip; legacy skill ids become chapter keys once', () => {
+    const seen = ['prologue', 'chapter:addition', 'drip:addition.1', 'ending', 'missing', 'chapter:missing'];
+    expect(migrate({ version: 1, story: { seen } }).story.seen).toEqual(seen);
+    expect(migrate({ version: 1, story: { seen: ['bogus', 'mixed'] } }).story.seen).toEqual(['bogus', 'mixed', 'chapter:mixed']);
   });
 
   it('applyMission applies records, credits and totals without mutating the input', () => {

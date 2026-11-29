@@ -28,11 +28,23 @@ const FACTION_SHIPS = ['raider', 'hive', 'machine', 'void'].flatMap((f) =>
 // Bosses (v11), art-src/boss_<faction>.png, a wide top view (nose down). Optional like the faction ships:
 // the game builds a tinted composite hull until they exist (keep in sync with src/fx/assets.ts).
 const BOSS_SHIPS = ['raider', 'hive', 'machine', 'void', 'final'].map((f) => `boss_${f}`);
+// Mission objects (v13), art-src/ship_<name>.png -> ships/<name>.png. Optional: the game draws tinted
+// stand-ins until they exist (keep in sync with src/fx/assets.ts). The freighter is long (nose right), so it
+// gets a wider frame; the mine sits on a cast shadow.
+const MISSION_SHIPS = {
+  freighter: { box: 512 }, pod: { box: 256 }, mine: { box: 256, shadows: true }, ace: { box: 256 },
+};
 const PLANETS = ['planet_1', 'planet_2', 'planet_3', 'planet_4', 'planet_5', 'planet_6', 'planet_7', 'planet_8'];
 const PORTRAITS = ['portrait_tarrow', 'portrait_kito', 'portrait_abacus'];
 const ICONS = ['slowField', 'autoTurret', 'overcharge', 'salvage', 'repairDrone', 'shield', 'hull', 'targeting',
   'headStart'];
 
+/** Story images (core/story.ts STORY_IMAGES): art-src/story_<name>.png, all optional. */
+const STORY_IMAGES = [
+  ...[1, 2, 3, 4, 5, 6].map((i) => `prologue_${i}`),
+  ...['typing', 'addition', 'subtraction', 'multiplication', 'division', 'negatives', 'missing', 'mixed'].map((s) => `ch_${s}`),
+  ...[1, 2, 3, 4, 5].map((i) => `ending_${i}`),
+];
 const JPEG = { quality: 86, mozjpeg: true, chromaSubsampling: '4:4:4' };
 const SHIP_BOX = 256;
 /** Bosses are drawn ~560 px wide: a larger square frame keeps them sharp. */
@@ -198,6 +210,13 @@ const rawImage = (data, w, h) => sharp(data, { raw: { width: w, height: h, chann
 async function background(src, out) {
   await sharp(src).resize(1920, 1080, { fit: 'cover', position: 'centre' }).jpeg(JPEG).toFile(out);
   return '1920x1080 jpg';
+}
+
+/** Story cutscene image (optional): 1280x720 cover crop, quality 82. */
+async function storyImage(src, out) {
+  await sharp(src).resize(1280, 720, { fit: 'cover', position: 'centre' })
+    .jpeg({ ...JPEG, quality: 82 }).toFile(out);
+  return '1280x720 jpg';
 }
 
 function squareJpeg(size) {
@@ -825,6 +844,14 @@ for (const n of bossShipsPresent) await job(n, `ships/${n}.png`, chromaKey(BOSS_
 if (bossShipsPresent.length < BOSS_SHIPS.length) {
   console.log(`note: ${BOSS_SHIPS.length - bossShipsPresent.length} boss(es) without art, composite tinted hulls stand in`);
 }
+const missionShipsPresent = Object.keys(MISSION_SHIPS).filter((n) => existsSync(path.join(SRC, `ship_${n}.png`)));
+for (const n of missionShipsPresent) {
+  const o = MISSION_SHIPS[n];
+  await job(`ship_${n}`, `ships/${n}.png`, chromaKey(o.box, { shadows: o.shadows === true }));
+}
+if (missionShipsPresent.length < Object.keys(MISSION_SHIPS).length) {
+  console.log(`note: ${Object.keys(MISSION_SHIPS).length - missionShipsPresent.length} mission object(s) without art, stand-ins drawn`);
+}
 for (const [n, kind] of Object.entries(CRAWLERS)) {
   await job(n, `crawlers/${kind}.png`, chromaKey(CRAWLER_BOX, { shadows: true, holes: HOLE_KINDS.has(kind) }));
 }
@@ -832,6 +859,11 @@ for (const kind of Object.values(CRAWLERS)) await walkSheet(kind);
 for (const n of PLANETS) await job(n, `planets/${n}.png`, planet);
 for (const n of PORTRAITS) await job(n, `portraits/${n}.jpg`, squareJpeg(384));
 for (const id of ICONS) await job(`icon_${id}`, `icons/${id}.jpg`, squareJpeg(256));
+const storyPresent = STORY_IMAGES.filter((n) => existsSync(path.join(SRC, `story_${n}.png`)));
+for (const n of storyPresent) await job(`story_${n}`, `story/${n}.jpg`, storyImage);
+if (storyPresent.length < STORY_IMAGES.length) {
+  console.log(`note: ${STORY_IMAGES.length - storyPresent.length} story image(s) without art, cutscenes use bg_starmap`);
+}
 await copyVoice();
 
 // public/assets/manifest.json lists every expected image that exists now, so the game requests
@@ -846,14 +878,43 @@ const expected = [
   ...SHIPS.map((n) => `assets/ships/${n}.png`),
   ...FACTION_SHIPS.map((n) => `assets/ships/${n}.png`),
   ...BOSS_SHIPS.map((n) => `assets/ships/${n}.png`),
+  ...Object.keys(MISSION_SHIPS).map((n) => `assets/ships/${n}.png`),
 
   ...PLANETS.map((n) => `assets/planets/${n}.png`),
   ...PORTRAITS.map((n) => `assets/portraits/${n}.jpg`),
   ...ICONS.map((id) => `assets/icons/${id}.jpg`),
+  ...STORY_IMAGES.map((n) => `assets/story/${n}.jpg`),
 ];
 const present = expected.filter((f) => existsSync(path.join(ROOT, 'public', f)));
+// Story clips (optional): art-src/story_<name>.mp4 -> public/assets/story/<name>.mp4, copied as is.
+const videos = [];
+for (const n of STORY_IMAGES) {
+  const src = path.join(SRC, `story_${n}.mp4`);
+  if (!existsSync(src)) continue;
+  const out = path.join(OUT, 'story', `${n}.mp4`);
+  await mkdir(path.dirname(out), { recursive: true });
+  await copyFile(src, out);
+  videos.push(`assets/story/${n}.mp4`);
+}
+if (videos.length) console.log(`story clips: ${videos.length}`);
+// Length of each English voice clip in ms (cutscenes pace the story clips to the speech).
+const voiceMs = {};
+const voiceDir = path.join(SRC, 'voice', 'en');
+if (existsSync(voiceDir)) {
+  for (const f of (await readdir(voiceDir)).filter((x) => x.endsWith('.wav'))) {
+    const buf = await (await import('node:fs/promises')).readFile(path.join(voiceDir, f));
+    const byteRate = buf.readUInt32LE(28);
+    let off = 12;
+    while (off + 8 <= buf.length) {
+      const id = buf.toString('ascii', off, off + 4);
+      const size = buf.readUInt32LE(off + 4);
+      if (id === 'data') { voiceMs[f.slice(0, -4)] = Math.round((Math.min(size, buf.length - off - 8) / byteRate) * 1000); break; }
+      off += 8 + size + (size % 2);
+    }
+  }
+}
 await mkdir(OUT, { recursive: true });
-await writeFile(path.join(OUT, 'manifest.json'), `${JSON.stringify({ images: present }, null, 2)}
+await writeFile(path.join(OUT, 'manifest.json'), `${JSON.stringify({ images: present, videos, voiceMs }, null, 2)}
 `);
 console.log(`public/assets/manifest.json: ${present.length} of ${expected.length} images`);
 

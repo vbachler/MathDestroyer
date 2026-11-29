@@ -1,4 +1,5 @@
 import type Phaser from 'phaser';
+import type { MissionType } from '../core/missions';
 import type { CallKind } from '../core/story';
 import { COLORS } from './theme';
 
@@ -184,4 +185,93 @@ export function drawBossGlyph(g: G, x: number, y: number, size: number, color: n
   const cy = y + r * 0.18;
   g.fillTriangle(x, cy - r * 0.42, x + r * 0.42, cy + r * 0.12, x, cy - r * 0.12);
   g.fillTriangle(x, cy - r * 0.42, x - r * 0.42, cy + r * 0.12, x, cy - r * 0.12);
+}
+
+// ---------------------------------------------------------------------- mission types (v13)
+
+/** Colour of a mission type (icons, tags, banners). */
+export const MISSION_COLOR: Readonly<Record<MissionType, number>> = {
+  defend: COLORS.primary,
+  convoy: 0x7cc4ff,
+  rescue: COLORS.accent,
+  minefield: 0xff8a3d,
+  ace: 0xf0c75a,
+  warlord: COLORS.danger,
+};
+
+/** Convoy: a long freighter hull pointing right, a bridge block at the back. */
+export function drawFreighterGlyph(g: G, x: number, y: number, size: number, color: number, alpha = 1): void {
+  const r = size / 2;
+  g.lineStyle(1.2, color, alpha);
+  g.beginPath();
+  g.moveTo(x - r, y - r * 0.28);
+  g.lineTo(x + r * 0.55, y - r * 0.28);
+  g.lineTo(x + r, y);
+  g.lineTo(x + r * 0.55, y + r * 0.28);
+  g.lineTo(x - r, y + r * 0.28);
+  g.closePath();
+  g.strokePath();
+  g.fillStyle(color, alpha);
+  g.fillRect(x - r * 0.85, y - r * 0.55, r * 0.35, r * 0.27);
+  g.lineBetween(x - r * 0.3, y - r * 0.28, x - r * 0.3, y + r * 0.28);
+  g.lineBetween(x + r * 0.15, y - r * 0.28, x + r * 0.15, y + r * 0.28);
+}
+
+/** Rescue: an escape capsule lying across, with a window and a beacon dot. */
+export function drawCapsuleGlyph(g: G, x: number, y: number, size: number, color: number, alpha = 1): void {
+  const r = size / 2;
+  g.lineStyle(1.2, color, alpha);
+  g.strokeRoundedRect(x - r, y - r * 0.38, size, r * 0.76, r * 0.36);
+  g.lineBetween(x - r * 0.3, y, x + r * 0.3, y);
+  g.fillStyle(color, alpha);
+  g.fillCircle(x - r * 0.25, y - r * 0.62, Math.max(1.2, size * 0.09));
+}
+
+/** Minefield: a sphere with six spikes. */
+export function drawMineGlyph(g: G, x: number, y: number, size: number, color: number, alpha = 1): void {
+  const r = size / 2;
+  g.lineStyle(1.2, color, alpha);
+  g.strokeCircle(x, y, r * 0.5);
+  for (let k = 0; k < 6; k++) {
+    const a = (k * Math.PI) / 3 + Math.PI / 6;
+    g.lineBetween(x + Math.cos(a) * r * 0.5, y + Math.sin(a) * r * 0.5, x + Math.cos(a) * r, y + Math.sin(a) * r);
+  }
+  g.fillStyle(color, alpha);
+  g.fillCircle(x, y, Math.max(1, size * 0.1));
+}
+
+/** Ace: a crosshair (ring, four ticks crossing it, empty centre). */
+export function drawCrosshairGlyph(g: G, x: number, y: number, size: number, color: number, alpha = 1): void {
+  const r = size / 2;
+  g.lineStyle(1.2, color, alpha);
+  g.strokeCircle(x, y, r * 0.62);
+  g.lineBetween(x - r, y, x - r * 0.25, y);
+  g.lineBetween(x + r * 0.25, y, x + r, y);
+  g.lineBetween(x, y - r, x, y - r * 0.25);
+  g.lineBetween(x, y + r * 0.25, x, y + r);
+}
+
+/** The icon of a mission type: shield, freighter, capsule, mine, crosshair, the warlord's red triangle. */
+export function drawMissionGlyph(g: G, type: MissionType, x: number, y: number, size: number, color = MISSION_COLOR[type],
+  alpha = 1): void {
+  switch (type) {
+    case 'defend': drawDefendGlyph(g, x, y, size, color, alpha); break;
+    case 'convoy': drawFreighterGlyph(g, x, y, size, color, alpha); break;
+    case 'rescue': drawCapsuleGlyph(g, x, y, size, color, alpha); break;
+    case 'minefield': drawMineGlyph(g, x, y, size, color, alpha); break;
+    case 'ace': drawCrosshairGlyph(g, x, y, size, color, alpha); break;
+    case 'warlord': drawBossGlyph(g, x, y, size, color, alpha); break;
+  }
+}
+
+/** Free sector: a small shield with a check mark. */
+export function drawFreeGlyph(g: G, x: number, y: number, size: number, color: number, alpha = 1): void {
+  const r = size / 2;
+  drawDefendGlyph(g, x, y, size, color, alpha * 0.9);
+  g.lineStyle(1.4, color, alpha);
+  g.beginPath();
+  g.moveTo(x - r * 0.35, y);
+  g.lineTo(x - r * 0.05, y + r * 0.3);
+  g.lineTo(x + r * 0.4, y - r * 0.3);
+  g.strokePath();
 }

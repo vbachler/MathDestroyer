@@ -4,15 +4,18 @@ import { UPGRADES } from '../src/core/upgrades';
 import { MODULES } from '../src/core/economy';
 import { CRAWLER_KINDS } from '../src/core/boarding';
 import {
-  ASSET_URLS, BOSS_SHIP_KEYS, FACTION_SHIP_KEYS, IMG, SHEET_URLS, battleBgFor, crawlerImageFor, crawlerWalkFor, enemyImageFor, iconFor, planetImageFor, voiceUrlFor,
+  ASSET_URLS, BOSS_SHIP_KEYS, FACTION_SHIP_KEYS, IMG, STORY_IMAGE_KEYS, SHEET_URLS, battleBgFor, crawlerImageFor, crawlerWalkFor, enemyImageFor, iconFor, planetImageFor, voiceUrlFor,
 } from '../src/fx/assets';
 
 describe('asset helpers', () => {
   it('every texture key has a URL under assets/', () => {
     const keys = [
-      ...Object.values(IMG.bg), ...Object.values(IMG.ui), ...Object.values(IMG.crawlers), ...Object.values(IMG.ships), ...IMG.planets,
-      ...Object.values(IMG.portraits), ...Object.values(IMG.icons), ...FACTION_SHIP_KEYS, ...BOSS_SHIP_KEYS,
+      ...Object.values(IMG.bg), ...Object.values(IMG.ui), ...Object.values(IMG.crawlers), ...Object.values(IMG.ships), ...Object.values(IMG.missions), ...IMG.planets,
+      ...Object.values(IMG.portraits), ...Object.values(IMG.icons), ...FACTION_SHIP_KEYS, ...BOSS_SHIP_KEYS, ...STORY_IMAGE_KEYS,
     ];
+    expect(ASSET_URLS.story_prologue_1).toBe('assets/story/prologue_1.jpg');
+    expect(ASSET_URLS.story_ch_typing).toBe('assets/story/ch_typing.jpg');
+    expect(STORY_IMAGE_KEYS).toHaveLength(19);
     expect(Object.keys(ASSET_URLS).sort()).toEqual([...keys].sort());
     expect(ASSET_URLS[IMG.icons.headStart]).toBe('assets/icons/headStart.jpg');
     expect(ASSET_URLS[IMG.ui.dash]).toBe('assets/ui/dash.png');
@@ -22,6 +25,7 @@ describe('asset helpers', () => {
     expect(Object.keys(SHEET_URLS).sort()).toEqual(Object.values(IMG.crawlerWalk).sort());
     expect(ASSET_URLS[IMG.ui.gunLeft]).toBe('assets/ui/gun_left.png');
     expect(ASSET_URLS[IMG.ui.gunRight]).toBe('assets/ui/gun_right.png');
+    expect(ASSET_URLS[IMG.missions.freighter]).toBe('assets/ships/freighter.png');
   });
 
   it('every boarding crawler kind has a still and a walk sheet', () => {

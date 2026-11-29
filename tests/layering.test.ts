@@ -8,7 +8,7 @@ describe('core layering rule', () => {
   it('has every core module', () => {
     expect(files.sort()).toEqual([
       'battle.ts', 'boarding.ts', 'bosses.ts', 'content.ts', 'economy.ts', 'enemies.ts', 'factgen.ts', 'facts.ts', 'galaxy.ts', 'i18n.ts',
-      'layout.ts', 'mastery.ts', 'names.ts', 'rng.ts', 'save.ts', 'scheduler.ts', 'story.ts',
+      'layout.ts', 'mastery.ts', 'missions.ts', 'names.ts', 'rng.ts', 'save.ts', 'scheduler.ts', 'story.ts',
       'types.ts', 'upgrades.ts',
     ]);
   });

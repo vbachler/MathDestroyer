@@ -30,6 +30,12 @@ export interface EnemyShipOptions {
   glow?: number;
   hp?: number;
   maxHp?: number;
+  /** Tag frame colour while not critical (default COLORS.primary): pods teal, the ace gold (v13). */
+  tagColor?: number;
+  /** Hull spin in radians per second (mines). */
+  spin?: number;
+  /** The glow sits on the centre and pulses (a mine's core) instead of trailing from the engines. */
+  coreGlow?: boolean;
 }
 
 /** Visible hull width as a fraction of the 256 px frame (measured from the alpha of each image). */
@@ -66,6 +72,9 @@ export class EnemyShip extends Phaser.GameObjects.Container {
   private hp: number;
   private readonly maxHp: number;
   private readonly pips: Phaser.GameObjects.Graphics;
+  private readonly tagColor: number;
+  private readonly spin: number;
+  private readonly coreGlow: boolean;
 
   /** `texture` is enemyLookFor(...).texture; a missing image falls back to the procedural hull. */
   constructor(scene: Phaser.Scene, x: number, y: number, problem: string, texture: string | EnemyLook, size: number,
@@ -75,6 +84,9 @@ export class EnemyShip extends Phaser.GameObjects.Container {
     const key = hasImage(scene, look.texture) ? look.texture : TEX.enemy;
     this.hullFrac = HULL_WIDTH[key] ?? 0.9;
     this.glowColor = opts.glow ?? COLORS.danger;
+    this.tagColor = opts.tagColor ?? COLORS.primary;
+    this.spin = opts.spin ?? 0;
+    this.coreGlow = opts.coreGlow === true;
     this.maxHp = Math.max(1, opts.maxHp ?? 1);
     this.hp = Math.min(this.maxHp, Math.max(0, opts.hp ?? this.maxHp));
 
@@ -98,6 +110,8 @@ export class EnemyShip extends Phaser.GameObjects.Container {
     this.pips = scene.add.graphics();
 
     this.add([this.aim, this.engine, this.hull, this.noseGlow, this.hairline, this.plate, this.text, this.pips]);
+    // A mine's core lights blink over the hull (additive), not behind it.
+    if (this.coreGlow) this.moveAbove(this.engine, this.hull);
     this.setShipSize(size);
     this.setTagSide('right');
     this.setThreat(0);
@@ -127,8 +141,9 @@ export class EnemyShip extends Phaser.GameObjects.Container {
     if (Math.abs(size - this.size) < 0.25) return this;
     this.size = size;
     this.hull.setScale(size / this.hull.width);
-    // Engines are at the top of the hull (the nose points down).
-    this.engine.setPosition(0, -size * 0.42).setScale((size * 0.9) / 128, (size * 0.55) / 128);
+    // Engines are at the top of the hull (the nose points down); a mine glows from its core.
+    if (this.coreGlow) this.engine.setPosition(0, 0).setScale((size * 1.1) / 128);
+    else this.engine.setPosition(0, -size * 0.42).setScale((size * 0.9) / 128, (size * 0.55) / 128);
     if (this.side) this.layoutTag(this.side, true);
     return this;
   }
@@ -210,6 +225,12 @@ export class EnemyShip extends Phaser.GameObjects.Container {
     return this;
   }
 
+  /** Hides the problem tag (a rescued pod being pulled in). */
+  hideTag(): this {
+    for (const part of [this.hairline, this.plate, this.text, this.pips]) part.setVisible(false);
+    return this;
+  }
+
   /** Swaps the tag to the next problem with a quick vertical flip. */
   swapProblem(problem: string): this {
     const scene = this.scene;
@@ -230,7 +251,14 @@ export class EnemyShip extends Phaser.GameObjects.Container {
   /** Engine glow shimmer; call every frame. */
   tick(dtMs: number): void {
     this.glowPhase += dtMs * 0.012;
-    this.engine.setAlpha(0.32 + 0.1 * Math.sin(this.glowPhase) + 0.05 * Math.sin(this.glowPhase * 2.7));
+    if (this.spin !== 0) this.hull.rotation += (this.spin * dtMs) / 1000;
+    if (this.coreGlow) {
+      // A mine's core blinks red, faster as it closes in (threat).
+      const rate = this.threat === 2 ? 3.2 : this.threat === 1 ? 1.8 : 1;
+      this.engine.setAlpha(Math.sin(this.glowPhase * rate) > 0.2 ? 0.7 : 0.1);
+    } else {
+      this.engine.setAlpha(0.32 + 0.1 * Math.sin(this.glowPhase) + 0.05 * Math.sin(this.glowPhase * 2.7));
+    }
     if (this.charge !== null) {
       // A hot white core flickers in once the shot is close.
       const c = this.charge;
@@ -267,7 +295,7 @@ export class EnemyShip extends Phaser.GameObjects.Container {
     const near = dir * (this.shipHalfWidth + TAG_GAP);
     const left = dir > 0 ? near : near - w;
     const critical = this.threat === 2;
-    const frame = critical ? COLORS.danger : COLORS.primary;
+    const frame = critical ? COLORS.danger : this.tagColor;
 
     const p = this.plate;
     p.clear();

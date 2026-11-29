@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import type { MissionType } from '../core/missions';
 import type { CallKind } from '../core/story';
 import { hasImage } from '../fx/assets';
 import type { Rect } from '../fx/mapLayout';
@@ -7,7 +8,7 @@ import { TEX } from '../fx/textures';
 import { VoiceLine } from '../fx/VoiceLine';
 import { Button } from './Button';
 import { drawRing } from './glyphs';
-import { drawKindGlyph, kindColor } from './mapGlyphs';
+import { MISSION_COLOR, drawKindGlyph, drawMissionGlyph, kindColor } from './mapGlyphs';
 import { drawBrackets } from './Panel';
 import { capsStyle, numeralStyle } from './TextStyles';
 import { COLORS, CSS, DEPTH, LETTER_SPACING, SIZES } from './theme';
@@ -28,13 +29,16 @@ export interface CallCardContent {
   volume: number;
   /** Boss planet (v11): the red tag text (e.g. "BOSS"); null or omitted = none. */
   bossTag?: string | null;
+  /** The planet's mission (v13): a tag with its icon and name, and its goal line above the planet row. */
+  mission?: { type: MissionType; name: string; goal: string } | null;
 }
 
 const PAD = 12;
 const PORTRAIT = 56;
 const MSG_X = PAD + PORTRAIT + 12;
 const MSG_W = CARD_W - MSG_X - PAD;
-const ROW_Y = 116;
+const ROW_Y = 134;
+const GOAL_Y = ROW_Y - 41;
 const THUMB = 32;
 const GO_W = 112;
 const GO_H = 38;
@@ -58,6 +62,7 @@ export class CallCard extends Phaser.GameObjects.Container {
   private readonly masteryText: Phaser.GameObjects.Text;
   private readonly goButton: Button;
   private readonly bossText: Phaser.GameObjects.Text;
+  private readonly goalText: Phaser.GameObjects.Text;
   private readonly voice = new VoiceLine();
   private typing: Phaser.Time.TimerEvent | null = null;
   private fullMessage = '';
@@ -90,8 +95,11 @@ export class CallCard extends Phaser.GameObjects.Container {
     this.bossText = scene.add.text(CARD_W - PAD - 24, PAD + 7, '', capsStyle({
       fontSize: `${SIZES.small}px`, color: CSS.bg, letterSpacing: LETTER_SPACING.caps,
     })).setOrigin(1, 0.5);
+    this.goalText = scene.add.text(PAD + 22, GOAL_Y, '', capsStyle({
+      fontSize: `${SIZES.small}px`, color: CSS.text, letterSpacing: LETTER_SPACING.caps,
+    })).setOrigin(0, 0.5);
     this.add([blocker, this.frame, this.portrait, this.senderText, this.msgText, this.thumb, this.thumbRing,
-      this.planetText, this.masteryText, this.goButton, this.bossText]);
+      this.planetText, this.masteryText, this.goButton, this.bossText, this.goalText]);
     scene.add.existing(this);
     this.once(Phaser.GameObjects.Events.DESTROY, () => this.silence());
   }
@@ -122,13 +130,18 @@ export class CallCard extends Phaser.GameObjects.Container {
     this.setPosition(anchor.x + (fromRight ? SLIDE : -SLIDE), anchor.y).setVisible(true).setAlpha(0);
     scene.tweens.add({ targets: this, x: anchor.x, alpha: 1, duration: 260, ease: 'Cubic.easeOut' });
 
-    this.drawFrame(content.kind, content.bossTag ?? null);
+    const m = content.mission ?? null;
+    this.drawFrame(content.kind, m ? m.name : content.bossTag ?? null, m ? MISSION_COLOR[m.type] : COLORS.danger,
+      m?.type ?? null, m?.type === 'warlord' || (!m && !!content.bossTag));
+    this.goalText.setText(m ? m.goal : '').setColor(m ? `#${MISSION_COLOR[m.type].toString(16).padStart(6, '0')}` : CSS.text)
+      .setVisible(!!m);
     if (hasImage(scene, content.portrait)) {
       this.portrait.setTexture(content.portrait).setDisplaySize(PORTRAIT, PORTRAIT).clearTint().setVisible(true);
     } else {
       this.portrait.setTexture(TEX.glow).setDisplaySize(PORTRAIT, PORTRAIT).setTint(COLORS.primaryDim).setVisible(true);
     }
     this.senderText.setText(content.sender.toUpperCase());
+    this.fitSender(m ? m.type : null);
     // Wrap once on the full line, then type the wrapped text so words never jump between lines.
     this.msgText.setWordWrapWidth(MSG_W, true);
     this.fullMessage = this.msgText.getWrappedText(content.message).join('\n');
@@ -200,18 +213,37 @@ export class CallCard extends Phaser.GameObjects.Container {
     this.typing = null;
   }
 
-  private drawFrame(kind: CallKind, bossTag: string | null): void {
+  /** Shortens the sender name with an ellipsis until it ends left of the tag plate (and its icon). */
+  private fitSender(type: MissionType | null): void {
+    const tagOn = this.bossText.visible && this.bossText.text !== '';
+    const icon = type && type !== 'warlord' ? 18 : 0;
+    const limit = tagOn ? this.bossText.x - this.bossText.width - 5 - icon - 10 : CARD_W - PAD - 24;
+    let text = this.senderText.text;
+    while (text.length > 3 && this.senderText.x + this.senderText.width > limit) {
+      text = text.slice(0, -1).trimEnd();
+      this.senderText.setText(`${text}…`);
+    }
+  }
+
+  /** `tag`: the mission name (or the v11 boss tag) on a plate in `tagColor` left of the kind glyph, with the
+   *  mission icon before it; `red` frames the card in red (the warlord). */
+  private drawFrame(kind: CallKind, tag: string | null, tagColor: number, type: MissionType | null, red: boolean): void {
     const g = this.frame;
     g.clear();
     g.fillStyle(COLORS.bg, 0.84);
     g.fillRect(0, 0, CARD_W, CARD_H);
-    drawBrackets(g, 0, 0, CARD_W, CARD_H, bossTag ? COLORS.danger : COLORS.primary, 0.85, 12);
-    this.bossText.setText(bossTag ? bossTag.toUpperCase() : '').setVisible(!!bossTag);
-    if (bossTag) {
-      // Red "BOSS" tag left of the kind glyph.
+    drawBrackets(g, 0, 0, CARD_W, CARD_H, red ? COLORS.danger : COLORS.primary, 0.85, 12);
+    this.bossText.setText(tag ? tag.toUpperCase() : '').setVisible(!!tag);
+    if (tag) {
       const w = this.bossText.width + 10;
-      g.fillStyle(COLORS.danger, 0.95);
-      g.fillRect(this.bossText.x - w + 5, PAD, w, 15);
+      const x0 = this.bossText.x - w + 5;
+      g.fillStyle(tagColor, 0.95);
+      g.fillRect(x0, PAD, w, 15);
+      if (type && type !== 'warlord') drawMissionGlyph(g, type, x0 - 12, PAD + 7.5, 13, tagColor, 1);
+    }
+    if (type) {
+      // The goal line: a small icon before it.
+      drawMissionGlyph(g, type, PAD + 8, GOAL_Y, 12, tagColor, 0.95);
     }
 
     g.lineStyle(1, COLORS.primary, 0.18);

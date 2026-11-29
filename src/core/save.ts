@@ -1,8 +1,8 @@
 import type { AnswerRecord } from './battle';
-import { SECTORS, planetById, sectorById, systemById } from './content';
+import { SECTORS, SKILLS, planetById, sectorById, systemById } from './content';
 import { INITIAL_CONTACTS } from './enemies';
 import { MAX_PLANET_LEVEL, applyOutcome, applyPlanetResult, emptyProgress, emptyStats } from './mastery';
-import type { FactStats, Locale, PlanetProgress } from './types';
+import type { FactStats, Locale, PlanetProgress, SkillId } from './types';
 
 export interface SaveData {
   version: 1;
@@ -14,7 +14,7 @@ export interface SaveData {
   settings: { sfxVolume: number; musicVolume: number; keypadAlwaysVisible: boolean;
               gameSpeed: GameSpeed; density: Density; };   // both default 1; loadSave fills them for older saves
   totals: { missions: number; wins: number; bestScore: Record<string, number> }; // bestScore by planetId
-  story: { seen: string[] };      // skill ids whose intro has been shown; loadSave fills it for older saves
+  story: { seen: string[] };      // v12 keys: prologue, chapter:<skill>, drip:<skill>.<n>, ending (legacy: bare skill ids)
   location: Location;             // where the player's ship is; default: first system of add-5 (new players start in addition)
   /** Enemy types met (`faction:class`, e.g. `hive:frigate`); always holds INITIAL_CONTACTS. */
   contacts: string[];
@@ -109,6 +109,16 @@ function stringList(v: unknown): string[] {
   return out;
 }
 
+/** story.seen with v12 keys: a legacy bare skill id (the old intro) also gets `chapter:<skill>`,
+ *  so old saves skip chapters they already met. */
+function storySeen(v: unknown): string[] {
+  const out = stringList(v);
+  for (const s of [...out]) {
+    if (SKILLS.includes(s as SkillId) && !out.includes(`chapter:${s}`)) out.push(`chapter:${s}`);
+  }
+  return out;
+}
+
 function statsRecord(v: unknown): Record<string, FactStats> {
   const out: Record<string, FactStats> = {};
   if (!isObj(v)) return out;
@@ -172,7 +182,7 @@ export function migrate(raw: unknown): SaveData {
       wins: num(totals.wins, 0),
       bestScore: currentPlanetsOnly(numberRecord(totals.bestScore)),
     },
-    story: { seen: stringList(story.seen) },
+    story: { seen: storySeen(story.seen) },
     location: sanitizeLocation(raw.location),
     contacts: [...INITIAL_CONTACTS.filter((k) => !stringList(raw.contacts).includes(k)), ...stringList(raw.contacts)],
     bossesDefeated: stringList(raw.bossesDefeated),

@@ -50,5 +50,7 @@
   "common.pageNext": "›",
   "common.decrease": "−",
   "common.increase": "+",
-  "common.multiplier": "×{value}"
+  "common.multiplier": "×{value}",
+  "common.menu.codex": "Log",
+  "common.skip": "Skip"
 }

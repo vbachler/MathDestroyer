@@ -174,6 +174,13 @@ export class Voice {
     return this.track(f);
   }
 
+  /** Stereo position -1 (left) .. 1 (right); automate `.pan` for movement. */
+  panner(pan = 0): StereoPannerNode {
+    const p = this.ctx.createStereoPanner();
+    p.pan.value = pan;
+    return this.track(p);
+  }
+
   shaper(drive: number): WaveShaperNode {
     const s = this.ctx.createWaveShaper();
     s.curve = driveCurve(drive);

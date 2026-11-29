@@ -27,6 +27,10 @@ type Prio = (typeof Prio)[keyof typeof Prio];
 /** Inharmonic partial ratios of a free metal bar: the "hull ring" after each shot. */
 const BAR_MODES = [1, 2.76, 5.4];
 
+/** Warlord arrival (v14): silence before the emerge, and the emerge's lead-in rush before its boom. */
+export const RIFT_GAP_SEC = 0.15;
+export const RIFT_EMERGE_LEAD = 0.15;
+
 interface Engine {
   ctx: BaseAudioContext;
   fx: Bus;
@@ -66,6 +70,7 @@ export class Sfx {
   private active = 0;
   private lastLaser = -1;
   private ftlVoice: Voice | null = null;
+  private riftVoice: Voice | null = null;
   private wantedAmbience: AmbienceKind | null = null;
   private tension = 0;
   private wantedHangar = false;
@@ -515,6 +520,150 @@ export class Sfx {
     this.safely(() => alienChatter(v, v.t0, dur));
   }
 
+  // ================================================================== mission types (v13)
+
+  /**
+   * Rescue tractor beam for `durationSec`: a warm hum (sines 110/220/330 Hz) with a slow wobble,
+   * rising a fifth as the pod is pulled in, under a soft shimmering noise band, closed by a latch click.
+   */
+  tractorBeam(durationSec = 0.8): void {
+    const v = this.begin(Prio.Normal, 0.8, 0.35);
+    if (!v) return;
+    this.safely(() => {
+      const t = v.t0;
+      const end = t + Math.min(3, Math.max(0.3, durationSec));
+      const g = v.gain(0);
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(0.16, t + 0.12);
+      g.gain.setValueAtTime(0.16, end - 0.12);
+      g.gain.exponentialRampToValueAtTime(FLOOR, end + 0.1);
+      const lp = v.filter('lowpass', 900, 2);
+      v.sweep(lp.frequency, t, 600, 2200, end);
+      for (const [f, a] of [[110, 0.5], [220, 0.35], [330, 0.18]] as const) {
+        const o = v.osc('sine', f, t, end + 0.15);
+        v.sweep(o.frequency, t, f, f * 1.5, end);
+        v.chain(o, v.gain(a), lp);
+      }
+      const wob = v.osc('sine', 7, t, end + 0.15);
+      const depth = v.gain(0.35);
+      const am = v.gain(0.65);
+      v.chain(wob, depth, am.gain);
+      v.chain(lp, am, g, v.out);
+      const shimmer = v.gain(0);
+      shimmer.gain.setValueAtTime(0, t);
+      shimmer.gain.linearRampToValueAtTime(0.03, t + 0.2);
+      shimmer.gain.exponentialRampToValueAtTime(FLOOR, end + 0.05);
+      v.chain(v.noise('white', t, end + 0.1), v.filter('bandpass', 3800, 3), shimmer, v.out);
+      this.clunk(v, end, 520, 0.12);
+    });
+  }
+
+  /**
+   * Mine proximity beep: a short square blip (1.5 kHz, higher and louder with `level` 0..1),
+   * like a parking sensor. The scene calls it faster as the lowest mine gets closer.
+   */
+  proximityBeep(level = 0.5): void {
+    const v = this.begin(Prio.Ui, 0.6, 0.1);
+    if (!v) return;
+    this.safely(() => {
+      const t = v.t0;
+      const k = Math.min(1, Math.max(0, level));
+      const f = 1250 + 650 * k;
+      const o = v.osc('square', f, t, t + 0.09);
+      const g = v.gain(0);
+      v.env(g.gain, t, 0.004, 0.035 + 0.05 * k, t + 0.08);
+      v.chain(o, v.filter('lowpass', 3200, 1), g, v.out);
+    });
+  }
+
+  /**
+   * Convoy horn: a deep two-note ship's horn (saw + sub on A1 then D2, each ~0.7 s, slow swell)
+   * through a nasal band, long reverb. Plays when the convoy starts and when it leaves.
+   */
+  convoyHorn(): void {
+    const v = this.begin(Prio.Normal, 0.85, 0.6);
+    if (!v) return;
+    this.safely(() => {
+      const t = v.t0;
+      const bp = v.filter('bandpass', 420, 1.4);
+      const lp = v.filter('lowpass', 1500, 0.7);
+      const g = v.gain(0);
+      ([[t, 55, 0.75], [t + 0.85, 73.4, 1.0]] as const).forEach(([s, f, len]) => {
+        for (const [mult, amp, det] of [[1, 0.5, 0], [2, 0.35, 6], [3, 0.12, -5]] as const) {
+          const o = v.osc('sawtooth', f * mult, s, s + len + 0.2);
+          o.detune.value = det;
+          v.chain(o, v.gain(amp), bp);
+        }
+        g.gain.setValueAtTime(0, s);
+        g.gain.linearRampToValueAtTime(0.22, s + 0.18);
+        g.gain.setValueAtTime(0.22, s + len - 0.12);
+        g.gain.linearRampToValueAtTime(0, s + len);
+      });
+      v.chain(bp, lp, g, v.out);
+      const sub = v.gain(0);
+      sub.gain.setValueAtTime(0, t);
+      sub.gain.linearRampToValueAtTime(0.1, t + 0.3);
+      sub.gain.exponentialRampToValueAtTime(FLOOR, t + 2.0);
+      v.chain(v.osc('sine', 36.7, t, t + 2.05), sub, v.out);
+    });
+  }
+
+  /**
+   * Warp in (`out` false: a noise whoosh rising into a bright ping) or out (a falling whoosh and
+   * a fading sine drop). Short, used by the ace.
+   */
+  warp(out = false): void {
+    const v = this.begin(Prio.Normal, 0.75, 0.4);
+    if (!v) return;
+    this.safely(() => {
+      const t = v.t0;
+      const len = 0.45;
+      const bp = v.filter('bandpass', out ? 3000 : 300, 1.2);
+      v.sweep(bp.frequency, t, out ? 3000 : 300, out ? 250 : 3600, t + len);
+      const g = v.gain(0);
+      v.env(g.gain, t, out ? 0.02 : len * 0.8, 0.22, t + len + 0.15);
+      v.chain(v.noise('white', t, t + len + 0.2), bp, g, v.out);
+      const s = v.osc('sine', out ? 900 : 180, t, t + len + 0.3);
+      v.sweep(s.frequency, t, out ? 900 : 180, out ? 90 : 1400, t + len);
+      const sg = v.gain(0);
+      v.env(sg.gain, t, out ? 0.02 : len * 0.85, 0.07, t + len + 0.25);
+      v.chain(s, sg, v.out);
+    });
+  }
+
+  /**
+   * Sector freed (star map): a rising chime, four bell tones up a major arpeggio (E5 G#5 B5 E6) over
+   * 1.2 s with a warm pad swelling under them, long reverb. Hope, not a fanfare.
+   */
+  freedChime(): void {
+    const v = this.begin(Prio.Normal, 0.7, 0.7);
+    if (!v) return;
+    this.safely(() => {
+      const t = v.t0;
+      [659.3, 830.6, 987.8, 1318.5].forEach((f, i) => {
+        const s = t + i * 0.3;
+        for (const [mult, amp] of [[1, 0.12], [2.76, 0.03], [5.4, 0.012]] as const) {
+          const o = v.osc('sine', f * mult, s, s + 2.2);
+          const g = v.gain(0);
+          v.env(g.gain, s, 0.006, amp, s + 2.1);
+          v.chain(o, g, v.out);
+        }
+      });
+      const lp = v.filter('lowpass', 300, 1);
+      v.sweep(lp.frequency, t, 300, 1400, t + 1.6);
+      for (const f of [164.8, 207.7, 246.9]) {
+        const o = v.osc('triangle', f, t, t + 3.2);
+        o.detune.value = rnd(-6, 6);
+        v.chain(o, v.gain(0.2), lp);
+      }
+      const pad = v.gain(0);
+      pad.gain.setValueAtTime(0, t);
+      pad.gain.linearRampToValueAtTime(0.2, t + 1.4);
+      pad.gain.exponentialRampToValueAtTime(FLOOR, t + 3.1);
+      v.chain(lp, pad, v.out);
+    });
+  }
+
   // ================================================================== station and UI
 
   /**
@@ -895,6 +1044,246 @@ export class Sfx {
     });
   }
 
+  // ================================================================== warlord arrival (v14)
+
+  /**
+   * A rift tearing open for `durationSec` (call at the start; the ship emerges at durationSec).
+   * Eerie and alien, building the whole time, all through the dark hull reverb:
+   * - sub swell: sine 26 -> 52 Hz + a triangle a tritone above, lightly driven, throbbing 0.4 -> 3.5 Hz;
+   * - whale-song groans: FM saws (inharmonic modulator, depth swelling mid-groan) that lift 3 % and
+   *   then bend down a minor second, through a sliding band-pass formant; denser and higher over time;
+   * - bowed metal: inharmonic partials (1, 1.51, 2.76, 4.07, 5.4, 7.18 x 233 Hz) as beating sine
+   *   pairs plus noise through very narrow band-passes, swelling in and out at random, drifting up;
+   * - vortex: noise band sweeping 180 Hz -> 3.8 kHz with a swirling cutoff wobble and auto-pan,
+   *   over a brown-noise rumble opening 120 -> 700 Hz;
+   * - lightning crackles at `crackles` (seconds from now; default: random, denser over time);
+   * - an inhale in the last 1.1 s (noise rush rising), then a hard cut: silence for RIFT_GAP_SEC plus
+   *   RIFT_EMERGE_LEAD before durationSec (the reverb send is pulled back first so the tail is gone).
+   * Call `riftEmerge()` RIFT_EMERGE_LEAD s before durationSec; `riftStop()` cuts it (scene left).
+   */
+  riftOpen(durationSec: number, crackles?: readonly number[]): void {
+    this.riftVoice?.release(0.05);
+    const v = this.begin(Prio.Weapon, 1, 0);
+    this.riftVoice = v;
+    if (!v) return;
+    this.safely(() => {
+      const t = v.t0;
+      const dur = Math.min(12, Math.max(1.5, durationSec));
+      const cut = t + dur - RIFT_GAP_SEC - RIFT_EMERGE_LEAD;
+      const stop = cut + 0.03;
+      const span = cut - t;
+      const prog = (at: number): number => Math.min(1, Math.max(0, (at - t) / span));
+
+      // Everything goes through `bed`, which is cut hard at the end.
+      const bed = v.gain(1);
+      bed.gain.setValueAtTime(1, cut - 0.02);
+      bed.gain.linearRampToValueAtTime(0, cut);
+      bed.connect(v.out);
+      const wet = v.send(bed, 0.6);
+      wet.gain.setValueAtTime(0.6, Math.max(t, cut - 1.7));
+      wet.gain.linearRampToValueAtTime(0.03, cut - 0.3);
+
+      // 1. Sub swell, rising in pitch, throbbing faster.
+      const sg = v.gain(0);
+      sg.gain.setValueAtTime(0.03, t);
+      sg.gain.exponentialRampToValueAtTime(0.4, cut);
+      const sub = v.osc('sine', 26, t, stop);
+      v.sweep(sub.frequency, t, 26, 52, cut);
+      sub.connect(sg);
+      const tri = v.osc('triangle', 36.8, t, stop);
+      v.sweep(tri.frequency, t, 36.8, 73.5, cut);
+      v.chain(tri, v.gain(0.35), sg);
+      const throb = v.gain(0.75);
+      const tl = v.osc('sine', 0.4, t, stop);
+      v.sweep(tl.frequency, t, 0.4, 3.5, cut);
+      v.chain(tl, v.gain(0.25), throb.gain);
+      v.chain(sg, v.shaper(1.6), throb, bed);
+
+      // 2. Whale-song groans.
+      for (let g = t + 0.25; g < cut - 0.5;) {
+        const p = prog(g);
+        const len = Math.min(rnd(1.7, 2.6) * (1 - 0.35 * p), cut - g);
+        this.groan(v, g, len, rnd(68, 92) * (1 + 0.9 * p), 0.08 + 0.1 * p, rnd(-0.6, 0.6), bed);
+        g += rnd(1.3, 2.0) * (1 - 0.55 * p);
+      }
+
+      // 3. Bowed metal: inharmonic partials swelling in and out, drifting up.
+      const metal = v.gain(1);
+      metal.connect(bed);
+      [1, 1.51, 2.76, 4.07, 5.4, 7.18].forEach((ratio, i) => {
+        const f = 233 * ratio;
+        const amp = 0.05 / Math.sqrt(ratio);
+        const pg = v.gain(0);
+        pg.gain.setValueAtTime(0, t);
+        for (let s = t + rnd(0.3, 1.6); s < cut - 0.4;) {
+          const p = prog(s);
+          const up = rnd(0.5, 1.3);
+          const down = rnd(0.6, 1.5);
+          const peak = amp * (0.45 + 0.55 * p) * rnd(0.6, 1);
+          pg.gain.setValueAtTime(0, s);
+          pg.gain.linearRampToValueAtTime(peak, Math.min(cut - 0.05, s + up));
+          pg.gain.linearRampToValueAtTime(0, Math.min(cut - 0.02, s + up + down));
+          s += up + down + rnd(0.1, 0.9) * (1 - 0.7 * p);
+        }
+        const pan = v.panner(((i % 3) - 1) * 0.5);
+        for (const d of [-1, 1]) {
+          const o = v.osc('sine', f, t, stop);
+          o.detune.value = d * rnd(4, 11);
+          v.sweep(o.frequency, t, f, f * 1.06, cut);
+          v.chain(o, v.gain(0.5), pg);
+        }
+        // Bow scrape: noise through a very narrow band at the partial.
+        const bow = v.filter('bandpass', f, 70);
+        v.sweep(bow.frequency, t, f, f * 1.06, cut);
+        v.chain(v.noise('white', t, stop), bow, v.gain(1.6), pg);
+        v.chain(pg, pan, metal);
+      });
+
+      // 4. Vortex: swirling noise band whose cutoff rises with the rift, over a brown rumble.
+      const vbp = v.filter('bandpass', 180, 1.8);
+      v.sweep(vbp.frequency, t, 180, 3800, cut);
+      const swirl = v.osc('sine', 0.4, t, stop);
+      v.sweep(swirl.frequency, t, 0.4, 5, cut);
+      v.chain(swirl, v.gain(500), vbp.detune);
+      const vpan = v.panner(0);
+      const pl = v.osc('sine', 0.25, t, stop);
+      v.sweep(pl.frequency, t, 0.25, 2.2, cut);
+      v.chain(pl, v.gain(0.7), vpan.pan);
+      const vg = v.gain(0);
+      vg.gain.setValueAtTime(0.012, t);
+      vg.gain.exponentialRampToValueAtTime(0.22, cut);
+      v.chain(v.noise('white', t, stop), vbp, vg, vpan, bed);
+      const rlp = v.filter('lowpass', 120, 1);
+      v.sweep(rlp.frequency, t, 120, 700, cut);
+      const rg = v.gain(0);
+      rg.gain.setValueAtTime(0.03, t);
+      rg.gain.exponentialRampToValueAtTime(0.38, cut);
+      v.chain(v.noise('brown', t, stop), rlp, rg, bed);
+
+      // 5. Lightning crackles.
+      const times: number[] = [];
+      if (crackles) {
+        for (const c of crackles) if (c >= 0 && t + c < cut - 0.05) times.push(t + c);
+      } else {
+        for (let c = t + 1.4; c < cut - 0.2; c += rnd(0.8, 1.5) * (1 - 0.6 * prog(c))) times.push(c);
+      }
+      for (const c of times) this.crackle(v, c, 0.5 + 0.5 * prog(c), bed);
+
+      // 6. Inhale: a noise rush rising into the cut.
+      const ia = Math.max(t, cut - 1.1);
+      const ihp = v.filter('highpass', 400, 0.8);
+      v.sweep(ihp.frequency, ia, 400, 5000, cut);
+      const ig = v.gain(0);
+      ig.gain.setValueAtTime(0.0005, ia);
+      ig.gain.exponentialRampToValueAtTime(0.26, cut);
+      v.chain(v.noise('white', ia, stop), ihp, ig, bed);
+      const ilp = v.filter('lowpass', 200, 1);
+      v.sweep(ilp.frequency, ia, 200, 2500, cut);
+      const ib = v.gain(0);
+      ib.gain.setValueAtTime(0.001, ia);
+      ib.gain.exponentialRampToValueAtTime(0.4, cut);
+      v.chain(v.noise('brown', ia, stop), ilp, ib, bed);
+    });
+  }
+
+  /**
+   * The warlord tears out of the rift. The boom lands RIFT_EMERGE_LEAD s after the call:
+   * a reversed-cymbal rush (bright noise swelling exponentially, plus a dark swell) into a huge low
+   * boom (sines 90 -> 22 and 52 -> 16 Hz with brown noise) and a tearing crack, then a metallic
+   * shriek tail (detuned FM saws falling 1.25 kHz -> 380 Hz through sliding formants, wobbling and
+   * panning) over ringing inharmonic metal partials and debris, all deep in the reverb. About 4 s.
+   */
+  riftEmerge(): void {
+    this.riftVoice?.release(0.02);
+    this.riftVoice = null;
+    const v = this.begin(Prio.Weapon, 0.75, 0.55);
+    if (!v) return;
+    this.safely(() => {
+      const t = v.t0;
+      const tb = t + RIFT_EMERGE_LEAD;
+      // Rush into the boom.
+      const rush = v.gain(0);
+      rush.gain.setValueAtTime(0.002, t);
+      rush.gain.exponentialRampToValueAtTime(0.34, tb);
+      rush.gain.linearRampToValueAtTime(0, tb + 0.015);
+      const rbp = v.filter('bandpass', 9000, 0.9);
+      v.sweep(rbp.frequency, t, 9000, 3500, tb);
+      v.chain(v.noise('white', t, tb + 0.03), v.filter('highpass', 2200, 0.7), rbp, rush, v.out);
+      const swell = v.gain(0);
+      swell.gain.setValueAtTime(0.003, t);
+      swell.gain.exponentialRampToValueAtTime(0.3, tb);
+      swell.gain.linearRampToValueAtTime(0, tb + 0.02);
+      const slp = v.filter('lowpass', 300, 1);
+      v.sweep(slp.frequency, t, 300, 2500, tb);
+      v.chain(v.noise('brown', t, tb + 0.04), slp, swell, v.out);
+
+      // The boom.
+      this.boom(v, tb, 90, 22, 2.8, 1.0, 1400, 0.9);
+      this.boom(v, tb + 0.06, 52, 16, 3.4, 0.7, 500, 0.6);
+      const crack = v.gain(0);
+      v.env(crack.gain, tb, 0.002, 0.45, tb + 0.12);
+      v.chain(v.noise('white', tb, tb + 0.15), v.filter('bandpass', 1400, 0.8), crack, v.out);
+
+      // Metallic shriek tail.
+      const ts = tb + 0.12;
+      const te = ts + 2.8;
+      const shriek = v.gain(0);
+      shriek.gain.setValueAtTime(0, ts);
+      shriek.gain.linearRampToValueAtTime(0.13, ts + 0.09);
+      shriek.gain.exponentialRampToValueAtTime(0.05, ts + 1.0);
+      shriek.gain.exponentialRampToValueAtTime(FLOOR, te);
+      const wob = v.osc('sine', 6, ts, te + 0.05);
+      v.sweep(wob.frequency, ts, 6, 2, te);
+      const wobDepth = v.gain(0);
+      v.sweep(wobDepth.gain, ts, 40, 8, te);
+      wob.connect(wobDepth);
+      for (const [f0, ratio] of [[1250, 1.73], [1325, 1.41]] as const) {
+        const car = v.osc('sawtooth', f0, ts, te + 0.05);
+        v.sweep(car.frequency, ts, f0, f0 * 0.3, te);
+        wobDepth.connect(car.frequency);
+        const mod = v.osc('sine', f0 * ratio, ts, te + 0.05);
+        v.sweep(mod.frequency, ts, f0 * ratio, f0 * ratio * 0.3, te);
+        const depth = v.gain(0);
+        v.sweep(depth.gain, ts, f0 * 0.8, f0 * 0.1, te);
+        v.chain(mod, depth, car.frequency);
+        car.connect(shriek);
+      }
+      const f1 = v.filter('bandpass', 2200, 5);
+      v.sweep(f1.frequency, ts, 2200, 800, te);
+      const f2 = v.filter('bandpass', 1100, 6);
+      v.sweep(f2.frequency, ts, 1100, 450, te);
+      const span = v.panner(-0.4);
+      span.pan.setValueAtTime(-0.4, ts);
+      span.pan.linearRampToValueAtTime(0.5, te);
+      const sh = v.gain(1);
+      shriek.connect(f1).connect(sh);
+      shriek.connect(f2).connect(sh);
+      v.chain(sh, v.filter('lowpass', 5000, 0.7), span, v.out);
+      v.send(span, 0.9);
+
+      // Ringing metal and debris.
+      const ring = v.gain(1);
+      [1, 2.76, 5.4, 8.93].forEach((ratio, i) => {
+        const f = 147 * ratio;
+        const dec = [4, 3, 2.2, 1.5][i];
+        const o = v.osc('sine', f, tb, tb + dec + 0.05);
+        v.sweep(o.frequency, tb, f * 1.02, f * 0.97, tb + dec);
+        const g = v.gain(0);
+        v.env(g.gain, tb, 0.006, [0.1, 0.06, 0.04, 0.025][i], tb + dec);
+        v.chain(o, g, ring);
+      });
+      ring.connect(v.out);
+      v.send(ring, 0.9);
+      this.debris(v, tb + 0.1, 2.2, 400, 3200, 1.0);
+    });
+  }
+
+  /** Cuts a running `riftOpen` (the scene was left mid-arrival). */
+  riftStop(): void {
+    this.riftVoice?.release(0.15);
+    this.riftVoice = null;
+  }
+
   /**
    * Hull breached: a fast, frantic two-tone alarm (square + saw, 880 / 660 Hz, 6 pulses through
    * a 1.6 kHz low-pass), under it the roar of venting air (noise swelling through an opening
@@ -1151,6 +1540,58 @@ export class Sfx {
       v.grain(g.gain, s, rnd(0.1, 0.35) * (1 - p) * level, glen);
       s += glen + rnd(0.005, 0.05) * (1 + p * 4);
     }
+  }
+
+  /**
+   * One whale-song groan of the rift at `t` for `len` s: an FM saw (inharmonic modulator whose depth
+   * swells mid-groan) that lifts 3 % and then bends down a minor second, through a sliding formant.
+   */
+  private groan(v: Voice, t: number, len: number, f: number, peak: number, pan: number, to: AudioNode): void {
+    const end = t + len;
+    const bend = (p: AudioParam, base: number): void => {
+      p.setValueAtTime(base, t);
+      p.linearRampToValueAtTime(base * 1.03, t + len * 0.3);
+      p.exponentialRampToValueAtTime(base * 0.9439, end);
+    };
+    const car = v.osc('sawtooth', f, t, end + 0.05);
+    bend(car.frequency, f);
+    const ratio = pick([1.41, 0.707, 2.13]);
+    const mod = v.osc('sine', f * ratio, t, end + 0.05);
+    bend(mod.frequency, f * ratio);
+    const depth = v.gain(0);
+    depth.gain.setValueAtTime(f * 0.3, t);
+    depth.gain.linearRampToValueAtTime(f * 2.2, t + len * 0.5);
+    depth.gain.linearRampToValueAtTime(f * 0.4, end);
+    v.chain(mod, depth, car.frequency);
+    const fq = rnd(380, 620);
+    const bp = v.filter('bandpass', fq, 4);
+    v.sweep(bp.frequency, t, fq, fq * 0.6, end);
+    const g = v.gain(0);
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(peak, t + len * 0.35);
+    g.gain.linearRampToValueAtTime(0, end);
+    v.chain(car, bp, v.filter('lowpass', 1800, 0.7), g, v.panner(pan), to);
+  }
+
+  /** A lightning crackle of the rift: sharp electric grains with a falling zap, `level` 0..1. */
+  private crackle(v: Voice, t: number, level: number, to: AudioNode): void {
+    const len = rnd(0.07, 0.18);
+    const pan = v.panner(rnd(-0.7, 0.7));
+    pan.connect(to);
+    const cr = v.gain(0);
+    const bp = v.filter('bandpass', 4000, 3);
+    v.chain(v.noise('white', t, t + len + 0.02), bp, v.filter('highpass', 1500, 0.7), cr, pan);
+    for (let s = t; s < t + len;) {
+      const g = rnd(0.002, 0.008);
+      bp.frequency.setValueAtTime(rnd(2000, 7000), s);
+      v.grain(cr.gain, s, rnd(0.25, 0.6) * level, g);
+      s += g + rnd(0.003, 0.02);
+    }
+    const zap = v.osc('sawtooth', 2400, t, t + 0.08);
+    v.sweep(zap.frequency, t, 2400, 180, t + 0.07);
+    const zg = v.gain(0);
+    v.env(zg.gain, t, 0.002, 0.12 * level, t + 0.075);
+    v.chain(zap, v.shaper(3), zg, pan);
   }
 
   /**

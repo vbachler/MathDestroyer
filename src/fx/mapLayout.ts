@@ -185,16 +185,16 @@ export function sectorLabelOffset(cx: number, cy: number, radius: number, labelW
 // ------------------------------------------------------------------ call card
 
 export const CARD_W = 360;
-export const CARD_H = 150;
+export const CARD_H = 168;
 const CARD_MARGIN = 16;
 
 /** Where the call card may sit, in order of preference: bottom-right, bottom-left, top-right, top-left
- *  (the top ones below the corner controls). */
+ *  (the top ones below the corner controls; top-left below the HUD's freed counter and objective). */
 export const CARD_ANCHORS: readonly Rect[] = [
   { x: VIEW_W - CARD_MARGIN - CARD_W, y: VIEW_H - CARD_MARGIN - CARD_H, w: CARD_W, h: CARD_H },
   { x: CARD_MARGIN, y: VIEW_H - CARD_MARGIN - CARD_H, w: CARD_W, h: CARD_H },
   { x: VIEW_W - CARD_MARGIN - CARD_W, y: 64, w: CARD_W, h: CARD_H },
-  { x: CARD_MARGIN, y: 100, w: CARD_W, h: CARD_H },
+  { x: CARD_MARGIN, y: 128, w: CARD_W, h: CARD_H },
 ];
 
 /** Shortest distance from (x, y) to the rectangle (0 inside). */

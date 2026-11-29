@@ -51,6 +51,7 @@ export class Dashboard {
   private readonly inputText: Phaser.GameObjects.Text;
   private readonly caret: Phaser.GameObjects.Rectangle;
   private readonly stations: Phaser.GameObjects.Graphics;
+  private readonly stationsText: Phaser.GameObjects.Text;
   private readonly inputHome: number;
   private readonly hullLabel: Phaser.GameObjects.Text;
   private readonly hullPips: Phaser.GameObjects.Graphics;
@@ -95,6 +96,8 @@ export class Dashboard {
     this.streakText = this.readout(s.rightInner, labels.streak, SIZES.heading, depth);
     this.label(s.right, labels.stations, depth);
     this.stations = scene.add.graphics().setDepth(depth + 1);
+    this.stationsText = glow(scene.add.text(s.right.x + s.right.w / 2, s.right.y + 14 + (s.right.h - 14) / 2, '', crt(SIZES.heading))
+      .setOrigin(0.5).setDepth(depth + 1).setVisible(false));
 
     const c = s.centre;
     this.inputHome = c.x + c.w / 2;
@@ -210,6 +213,16 @@ export class Dashboard {
         g.lineBetween(x + colW - 2, bottom + 2, x + 2, bottom + 7);
       }
     });
+  }
+
+  /** A number on the right screen instead of the station pips (minefield: mines left in the wave). */
+  setStationsText(value: string): void {
+    if (this.stationSig !== '#') {
+      this.stationSig = '#';
+      this.stations.clear();
+      this.stationsText.setVisible(true);
+    }
+    this.set(this.stationsText, value);
   }
 
   /** Wrong answer: the centre readout shakes briefly. */

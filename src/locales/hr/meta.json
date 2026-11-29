@@ -80,5 +80,14 @@
   "meta.category.subNeg": "oduzimanje negativnog broja",
   "meta.category.subCross": "oduzimanje ispod nule",
   "meta.category.left": "nepoznat prvi broj",
-  "meta.category.right": "nepoznat drugi broj"
+  "meta.category.right": "nepoznat drugi broj",
+  "meta.objective.label": "Cilj: {goal}",
+  "meta.objective.freeSystem": "Oslobodi sustav {system}",
+  "meta.objective.boss": "Sruši gospodara rata: {boss}",
+  "meta.objective.nextSector": "Leti u sljedeći sektor",
+  "meta.codex.entries": "Dnevnik",
+  "meta.codex.messages": "Poruke",
+  "meta.codex.locked": "???",
+  "meta.codex.empty": "Još nema poruka.",
+  "meta.liberation.freed": "Oslobođeno {freed} / {total}"
 }

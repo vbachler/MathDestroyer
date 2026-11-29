@@ -2,12 +2,14 @@ import Phaser from 'phaser';
 import { bossFor } from '../core/bosses';
 import { planetHold, underAttack } from '../core/galaxy';
 import { masteryBand, planetMastery } from '../core/mastery';
+import { missionFor } from '../core/missions';
+import type { MissionType } from '../core/missions';
 import { stableHash } from '../core/names';
 import type { CallKind } from '../core/story';
 import type { ProgressHolder, SystemDef } from '../core/types';
 import { capsStyle } from '../ui/TextStyles';
 import { drawRing } from '../ui/glyphs';
-import { drawBossGlyph, drawCallBlip, drawStaticSigil, kindColor } from '../ui/mapGlyphs';
+import { MISSION_COLOR, drawBossGlyph, drawCallBlip, drawMissionGlyph, drawStaticSigil, kindColor } from '../ui/mapGlyphs';
 import { sunColors } from '../ui/mapPalette';
 import { drawBrackets } from '../ui/Panel';
 import { BAND_COLORS, COLORS, CSS, DEPTH, LETTER_SPACING, SIZES } from '../ui/theme';
@@ -42,6 +44,8 @@ interface PlanetSprite {
   /** Boss planet (v11): its boss id, and whether that boss is defeated (ring dimmed). */
   bossId: string | null;
   bossDown: boolean;
+  /** The planet's mission (v13): its icon follows the name. */
+  mission: MissionType;
   /** Label side: 1 right, -1 left; label alpha (0 when it has no room). */
   side: number;
   labelAlpha: number;
@@ -117,7 +121,7 @@ export class SystemView {
       })).setOrigin(0, 1).setAlpha(0);
       return {
         id: p.id, img, label, size, rx, speed: orbitSpeed(rx), angle: p.angle, front: inFront(p.angle),
-        mastery: 0, hostile: false, attack: false, bossId: bossFor(p.id)?.id ?? null, bossDown: false, side: 1, labelAlpha: 0,
+        mastery: 0, hostile: false, attack: false, bossId: bossFor(p.id)?.id ?? null, bossDown: false, mission: missionFor(p.id), side: 1, labelAlpha: 0,
       };
     });
     // Draw order: orbits, far planets, sun, near planets, decorations and labels.
@@ -220,7 +224,7 @@ export class SystemView {
     let kept = 0;
     // Inner planets first: they sit closest to the sun and are the hardest to place.
     for (const p of this.planets) {
-      const w = p.label.width + (p.bossId ? 18 : 0);
+      const w = p.label.width + 18;
       const h = p.label.height;
       const y1 = p.img.y - p.size / 2 - LABEL_RISE + 4;
       const y0 = y1 - h;
@@ -283,10 +287,10 @@ export class SystemView {
         g.lineStyle(1, COLORS.text, 0.35 * a);
         g.lineBetween(x + p.side * r * 0.72, y - r * 0.72, lx - p.side * 4, ly + 3);
         g.lineBetween(lx - p.side * 4, ly + 3, lx + p.side * label.width, ly + 3);
-        if (p.bossId) {
-          drawBossGlyph(g, lx + p.side * (label.width + 11), ly - label.height / 2 + 1, 11, COLORS.danger,
-            a * (p.bossDown ? 0.45 : 1.15));
-        }
+        const gx = lx + p.side * (label.width + 11);
+        const gy = ly - label.height / 2 + 1;
+        if (p.mission === 'warlord') drawBossGlyph(g, gx, gy, 11, COLORS.danger, a * (p.bossDown ? 0.45 : 1.15));
+        else drawMissionGlyph(g, p.mission, gx, gy, 12, MISSION_COLOR[p.mission], Math.min(1, a * 1.15));
       }
 
     }

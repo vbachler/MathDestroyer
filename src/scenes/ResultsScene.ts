@@ -3,6 +3,8 @@ import { app } from '../app';
 import { formatSolved } from '../core/facts';
 import { MAX_PLANET_LEVEL, masteryBand } from '../core/mastery';
 import type { BossFaction } from '../core/bosses';
+import { sectorById } from '../core/content';
+import type { MissionType } from '../core/missions';
 import type { Fact } from '../core/types';
 import { battleBgFor, BOSS_COLOR, bossLookFor, hasImage } from '../fx/assets';
 import { TEX } from '../fx/textures';
@@ -10,6 +12,7 @@ import { Starfield } from '../fx/Starfield';
 import { Button } from '../ui/Button';
 import { percentText } from '../ui/format';
 import { drawRing } from '../ui/glyphs';
+import { MISSION_COLOR, drawFreeGlyph, drawMissionGlyph } from '../ui/mapGlyphs';
 import { bodyStyle, capsStyle, numeralStyle } from '../ui/TextStyles';
 import { BAND_COLORS, COLORS, CSS, GAME_HEIGHT, GAME_WIDTH, LETTER_SPACING, LINE_WIDTH, SIZES } from '../ui/theme';
 
@@ -26,6 +29,12 @@ export interface ResultsSceneData {
   masteryAfter: number;
   /** Set on a boss win: "BOSS DEFEATED" headline with the boss image. */
   boss?: { faction: BossFaction; nameKey: string } | null;
+  /** v13: the mission type, a type forced by the DEV hook (kept for Retry), its Results line, and the
+   *  sector a won warlord mission freed ("SECTOR FREED" headline, then the map's freed animation). */
+  mission?: MissionType;
+  forcedMission?: MissionType;
+  missionLine?: { key: string; params: Record<string, string | number> } | null;
+  freedSector?: string | null;
 }
 
 /** Planet level as "level / 5" for a mastery fraction. */
@@ -33,6 +42,7 @@ const levelText = (mastery: number): string => `${Math.round(mastery * MAX_PLANE
 
 const CX = GAME_WIDTH / 2;
 const OUTCOME_Y = 118;
+const MISSION_LINE_Y = 172;
 const STATS_Y = 214;
 const STAT_SPACING = 180;
 const RING_Y = 352;
@@ -79,7 +89,9 @@ export class ResultsScene extends Phaser.Scene {
     const outcome = data.won ? COLORS.ok : COLORS.danger;
     const bossWin = data.won && data.boss;
     if (bossWin) this.buildBoss(data.boss as NonNullable<ResultsSceneData['boss']>);
-    const headline = bossWin ? 'battle.results.bossDefeated' : data.won ? 'battle.results.victory' : 'battle.results.defeat';
+    const freed = data.won && data.freedSector ? sectorById(data.freedSector) : undefined;
+    const headline = freed ? 'battle.results.freed' : bossWin ? 'battle.results.bossDefeated'
+      : data.won ? 'battle.results.victory' : 'battle.results.defeat';
     this.add.text(CX, OUTCOME_Y, t(headline).toUpperCase(),
       capsStyle({ fontSize: `${SIZES.title}px`, color: data.won ? CSS.ok : CSS.danger, letterSpacing: LETTER_SPACING.wide }))
       .setOrigin(0.5);
@@ -87,6 +99,7 @@ export class ResultsScene extends Phaser.Scene {
     rule.lineStyle(LINE_WIDTH, outcome, 0.5);
     rule.lineBetween(CX - 160, OUTCOME_Y + 30.5, CX + 160, OUTCOME_Y + 30.5);
 
+    this.buildMissionLine(data, freed ? t(freed.nameKey) : null);
     this.buildStats(data);
     this.buildMastery(data);
     this.buildMissed(data.missed);
@@ -94,8 +107,8 @@ export class ResultsScene extends Phaser.Scene {
     this.add.text(CX, STORY_Y, t(data.won ? 'story.result.win' : 'story.result.lose'),
       bodyStyle({ color: CSS.textDim, fontStyle: 'italic', align: 'center' })).setOrigin(0.5);
 
-    const retry = (): void => { this.scene.start('Battle', { planetId: data.planetId }); };
-    const toMap = (): void => { this.scene.start('StarMap'); };
+    const retry = (): void => { this.scene.start('Battle', { planetId: data.planetId, mission: data.forcedMission }); };
+    const toMap = (): void => { this.scene.start('StarMap', { afterWin: data.won, freed: freed ? freed.id : undefined }); };
     new Button(this, CX - 92, BUTTONS_Y, t('battle.results.retry'), retry, { width: 160, height: 36, variant: 'ghost' });
     new Button(this, CX + 92, BUTTONS_Y, t('battle.results.starMap'), toMap, { width: 160, height: 36 });
     this.input.keyboard?.once('keydown-ENTER', toMap);
@@ -118,6 +131,33 @@ export class ResultsScene extends Phaser.Scene {
     this.add.text(CX, OUTCOME_Y - 24, app.i18n.t(boss.nameKey).toUpperCase(), capsStyle({
       fontSize: `${SIZES.small}px`, color: `#${color.toString(16).padStart(6, '0')}`, letterSpacing: LETTER_SPACING.wide,
     })).setOrigin(0.5, 1);
+  }
+
+  /** One short line under the headline: the mission's icon and result, or the freed sector's name. */
+  private buildMissionLine(data: ResultsSceneData, freedName: string | null): void {
+    const { t } = app.i18n;
+    const type = data.mission;
+    let text: string;
+    let color: number;
+    if (freedName) {
+      text = freedName;
+      color = COLORS.ok;
+    } else if (type && data.missionLine) {
+      text = t(data.missionLine.key, data.missionLine.params);
+      color = data.won ? MISSION_COLOR[type] : COLORS.danger;
+    } else {
+      return;
+    }
+    const label = this.add.text(CX + 13, MISSION_LINE_Y, text.toUpperCase(), capsStyle({
+      fontSize: `${SIZES.body}px`, color: `#${color.toString(16).padStart(6, '0')}`, letterSpacing: LETTER_SPACING.caps + 1,
+    })).setOrigin(0.5);
+    const g = this.add.graphics();
+    const ix = label.x - label.width / 2 - 16;
+    if (freedName) drawFreeGlyph(g, ix, MISSION_LINE_Y, 18, color, 1);
+    else if (type) drawMissionGlyph(g, type, ix, MISSION_LINE_Y, 18, color, 1);
+    label.setAlpha(0);
+    g.setAlpha(0);
+    this.tweens.add({ targets: [label, g], alpha: 1, duration: 400, delay: 250 });
   }
 
   update(_time: number, delta: number): void {
