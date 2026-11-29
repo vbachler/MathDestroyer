@@ -4,14 +4,14 @@ import { UPGRADES } from '../src/core/upgrades';
 import { MODULES } from '../src/core/economy';
 import { CRAWLER_KINDS } from '../src/core/boarding';
 import {
-  ASSET_URLS, IMG, SHEET_URLS, battleBgFor, crawlerImageFor, crawlerWalkFor, enemyImageFor, iconFor, planetImageFor, voiceUrlFor,
+  ASSET_URLS, BOSS_SHIP_KEYS, FACTION_SHIP_KEYS, IMG, SHEET_URLS, battleBgFor, crawlerImageFor, crawlerWalkFor, enemyImageFor, iconFor, planetImageFor, voiceUrlFor,
 } from '../src/fx/assets';
 
 describe('asset helpers', () => {
   it('every texture key has a URL under assets/', () => {
     const keys = [
       ...Object.values(IMG.bg), ...Object.values(IMG.ui), ...Object.values(IMG.crawlers), ...Object.values(IMG.ships), ...IMG.planets,
-      ...Object.values(IMG.portraits), ...Object.values(IMG.icons),
+      ...Object.values(IMG.portraits), ...Object.values(IMG.icons), ...FACTION_SHIP_KEYS, ...BOSS_SHIP_KEYS,
     ];
     expect(Object.keys(ASSET_URLS).sort()).toEqual([...keys].sort());
     expect(ASSET_URLS[IMG.icons.headStart]).toBe('assets/icons/headStart.jpg');

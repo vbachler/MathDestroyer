@@ -1124,3 +1124,159 @@ Balance only, no new mechanics (constants in `core/battle.ts`):
   shows in the last quarter (1.5 s at speed 1).
 - Tests isolate the parked armed enemy (others disarmed each slice), since newly spawned enemies
   now cross the fire line within seconds.
+
+## v10: progression — enemy classes and factions (phase 1 of 4)
+
+Goal: the game must visibly level up. Later sectors bring new, bigger, tougher ships from new alien
+factions, each introduced once with a "NEW CONTACT" card. Later phases (separate sections): bosses,
+weapons, ranks/medals. Web game only; the Godot port is frozen for now.
+
+### Factions (by skill, `core/enemies.ts`, pure)
+
+| Faction | Skills | Look |
+|---|---|---|
+| `raider` | typing, addition | black gunmetal, red lights (today's ships) |
+| `hive` | subtraction, negatives | organic chitin, amber glow |
+| `machine` | multiplication, missing | pale ceramic/silver, cyan lines |
+| `void` | division, mixed (core) | obsidian crystal, violet glow |
+
+`factionForSector(sectorId)`.
+
+### Enemy classes
+
+| Class | hp (problems) | size × | speed × | armed | points × | unlocked from (sector, galaxy order) |
+|---|---|---|---|---|---|---|
+| `scout` | 1 | 1 | 1 | wave armed chance (v9) | 1 | always |
+| `gunship` | 1 | 1.35 | 0.85 | always | 2 | `add-10` |
+| `frigate` | 2 | 1.7 | 0.7 | wave armed chance | 3 | `sub-5` |
+| `drone` | 1 | 0.6 | 1.45 | never | 0.5 (min 1) | `mul-a` (spawn as a swarm of 3, same lane, 450 ms apart) |
+| `carrier` | 3 | 2.1 | 0.55 | never | 5 | `div-a`; every non-final hit launches 1 drone in a neighbouring lane |
+
+"Unlocked from" compares the planet's sector index in `SECTOR_LIST` order with the unlock sector's
+index; the core sector unlocks everything. Typing sectors: scouts only.
+
+Wave composition (`classForSpawn(rng, wave, unlocked)`): wave 1 = 80 % scout, rest split evenly over
+unlocked non-scout classes; wave 2 = 60 % scout; wave 3+ = 45 % scout. At most 1 carrier and 1
+frigate alive at once; a class that cannot spawn falls back to scout. Drones are not drawn by the
+table directly when not unlocked.
+
+### Problems per enemy (hp)
+
+- An enemy with hp > 1 holds a list of facts; `enemy.fact` is the current one, `enemy.hp`,
+  `enemy.maxHp`. A correct answer on a multi-hp enemy: hp − 1, next fact from the queue (same draw
+  rule as spawns), event `{type:'armorHit', enemy, hpLeft, points}`; streak/score/records as a kill
+  of a normal enemy (each problem is recorded). Final problem → normal `kill` event.
+- Facts consumed per wave stay `enemiesInWave(w)`: heavy enemies take more of the wave's queue, so the
+  amount of practice is unchanged; the wave ends when the queue is used and no enemy is alive.
+  Swarm drones and carrier-launched drones draw from the same queue; if the queue is empty they take
+  an extra scheduler draw (`scheduler` replacement path) — they still count as practice.
+- Impact of a multi-hp enemy on a dome: dome damage = 1 (as today); its remaining facts count as
+  `missed` for the explanation card only for the current fact.
+- Auto-turret kills a scout/drone outright; on heavier enemies it removes 1 hp.
+- Boarding, hull, charge rules unchanged; gunship charge uses the same `chargeMs`.
+
+### Enemy fields
+`Enemy` gets `cls: EnemyClass`, `faction: Faction`, `hp`, `maxHp`, `size` (scale ×). Spawn x/lane as
+today; carriers and frigates use only lanes 1–2 (centre) so they fit on screen.
+
+### NEW CONTACT card
+- Save: `contacts: string[]` (keys `faction:class`, e.g. `hive:frigate`), filled by loadSave for
+  older saves as `[]` plus `raider:scout` (already met).
+- When an enemy whose key is not in `contacts` spawns, the battle shows the card: the sim pauses
+  (new phase `'contact'`, like `'explaining'` but ended by the scene, `sim.endContact()`), the card
+  shows the ship image large, name (`battle.contact.<faction>.<class>.name`), one radio line
+  (`battle.contact.<faction>.<class>.line`, from admiral Tarrow) and a hint for the class
+  (`battle.contact.hint.<class>`: "Takes 2 hits" etc.). Any key/tap closes it after 600 ms; it
+  auto-closes after 6 s. Key is added to `save.contacts` and persisted at once.
+- First enemy of a new faction (its scout) also gets a card.
+- Sound: `Sfx.radioChirp()` on open, `alienChatter(1.6)` under it.
+- Texts hr + en, short (one line each, ≤ 60 characters).
+
+### Presentation
+- Images `ships/enemy_<faction>_<class>.png` (raider scout keeps the 3 existing a/b/c variants).
+  Until the art exists, `assets.ts` falls back to the existing raider image of the closest class,
+  tinted with the faction colour (hive #c8892a, machine #8fd6e8, void #a060e0) — a missing file must
+  never break the game.
+- Size × from the table on the ship sprite; tags sit above the bigger hull.
+- Multi-hp enemies: small hp pips under the tag; on `armorHit` a shield flash ring (faction colour)
+  and a short metallic hit sound (`Sfx.shieldBlock()`), the tag swaps to the next problem with a
+  quick flip.
+- Carrier launching a drone: small bay flash, drone slides out sideways.
+- Wave break / results screen unchanged.
+
+### Tests
+Core tests for: unlock order, wave composition per wave (seeded), multi-hp flow (events, records,
+score), swarm spawning, carrier drone launch, contact phase and save migration.
+
+## v11: bosses (phase 2 of 4)
+
+### Where
+- Every sector has one boss planet: the last planet of its last system (`isBossPlanet(planetId)`,
+  `bossFor(planetId)` in new pure `core/bosses.ts`). Typing sectors have no boss. The core sector's
+  only planet hosts the final boss.
+- Star map: boss planets get a red boss ring and a small skull-free warning glyph (red chevron
+  triangle) next to the name; the call card for a boss planet uses a boss line and a red "BOSS" tag.
+  A defeated boss planet shows the ring dimmed.
+
+### Boss definition
+`BossDef { id, faction, tier, nameKey, generators, chain, coreHp, enrage, barrageMs }`:
+- `tier` = 1-based index of the sector within its faction (raider: add-5..add-100 → 1..5, …);
+  final boss: faction `final`, tier 6.
+- generators = min(2 + floor(tier/2), 4); chain = 2 problems per generator (3 from tier 4);
+  coreHp = 3 + tier; enrage = tier >= 2; barrageMs = max(4500, 9000 − 900 × tier) / speedScale.
+
+### Mission flow
+- Boss missions have the normal 3 waves; waves 1–2 are normal (v10 rules). Wave 3 is the boss fight
+  (state `boss: BossState | null`, new phase stays `'spawning'`).
+- Boss intro: event `bossIntro` → the scene plays the warning (see Presentation); the sim waits in
+  phase `'bossIntro'` until `sim.endBossIntro()` (auto after 3.5 s in the scene).
+- Phase 1, shields: the boss sits at the top (does not move down). Its generators are targets placed
+  across the boss (fixed y), each a multi-problem target (`chain` problems, like a v10 multi-hp
+  enemy: `armorHit` per problem, `generatorDown` on the last). Answers match generators exactly like
+  enemies (lowest-target rule treats generators as y = BOSS_Y).
+- Phase 2, core: when all generators are down → event `bossCore`; the core becomes one target with
+  `coreHp` problems. Each correct answer: `bossHit {hpLeft}`.
+- Phase 3, enrage (if `enrage`): when core hp ≤ half → event `bossEnrage`; barrage interval × 0.6,
+  escort spawn interval × 0.6.
+- Barrage: every `barrageMs` the boss charges (visible charge, same mechanics as an armed enemy's
+  charge with charge time 2.5 s / speedScale) and hits the hull → existing `shipHit`/`breach`/boarding
+  rules. Answering any boss target during the charge does NOT cancel it; destroying the last
+  generator or a core hit resets the charge (reward for speed).
+- Escorts: while the boss lives, escorts spawn from the wave queue at spawnIntervalMs × 1.6, using
+  the v10 class table of the sector (max alive − 1). Escorts reaching a dome work as today.
+- Problems: the boss wave queue holds enemiesInWave(3) problems for escorts; generator and core
+  problems are extra scheduler draws (same draw rule), all recorded for mastery.
+- Win: core hp 0 → event `bossDefeated` → normal `won` after the death sequence (scene, ~3 s).
+  Lose: existing rules (all domes destroyed or boarding lost).
+- Score: generator problem = normal kill points; generator down +50; core hit = 2× kill points;
+  boss defeated +200 × tier. Credits: boss win × 3 of a normal win.
+- Save: `bossesDefeated: string[]` (boss ids), migrated as `[]`. Results screen shows
+  "BOSS DEFEATED" headline and the boss image on a boss win.
+
+### Presentation
+- Images `ships/boss_<faction>.png` (raider, hive, machine, void, final), drawn ~560 px wide at
+  BOSS_Y ≈ 130, slow hover bob, engine glow in the faction colour. Fallback until the art exists:
+  the faction's carrier look (or raider_c) scaled ×4 and tinted — never break without the file.
+- Generators: glowing nodes on the boss hull (faction colour) with tags; a destroyed generator
+  explodes and leaves a dark scar. Shield: a translucent dome over the boss while generators live.
+- Core: after shields drop, a pulsing core glow in the centre with its tag and a boss hp bar at the
+  top of the screen (name + bar, faction colour).
+- Enrage: red tint pulse on the boss, faster bob, alarm.
+- Barrage charge: big glow on the boss nose + aim lines; the hit is a thick beam with heavy camera
+  shake (larger than a normal ship hit).
+- Intro: screen edge red pulse, "UPOZORENJE / WARNING" + boss name banner, alarm, the boss slides in
+  from above, then music.
+- Death: chain of explosions over 2.5 s, white flash, debris, big boom.
+- Radio: CallCard-style subtitle lines (portrait + one line, auto-hide 3 s) at intro, shields down,
+  enrage, low hull and victory (Tarrow / Kito), with `radioChirp`; boss taunts as alien chatter with
+  a translated subtitle in the faction colour. Text keys `battle.boss.*`, hr + en, ≤ 60 chars.
+  Each line may have an optional voice file `voice/boss/<key>.wav`; play it if present (VoiceLine),
+  silent subtitle otherwise.
+- Music: new ambience kind `'boss'` in `audio/Ambience.ts` — driving, darker than battle: pounding
+  low drums (~132 bpm), distorted bass ostinato, alarm pulse, rising tension pads; `Sfx.startAmbience('boss')`
+  at the intro, back to `'battle'` → results as today. Enrage adds a faster hi-hat layer
+  (`setTension(1)` may be reused).
+
+### Tests
+bosses.ts (boss planets, tiers, defs), boss flow in battle (intro phase, generators, core, enrage,
+barrage timing and reset, escorts, scoring, win/lose), save migration.

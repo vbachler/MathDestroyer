@@ -626,6 +626,10 @@ describe('BattleSim determinism', () => {
     for (let tick = 0; tick < 6000; tick++) {
       const p = sim.state.phase;
       if (p === 'won' || p === 'lost') break;
+      if (p === 'bossIntro') {
+        log.push(...sim.endBossIntro());
+        continue;
+      }
       if (p === 'waveCleared') {
         const offers = sim.offers();
         log.push(...(offers.length > 0 ? sim.pickUpgrade(offers[tick % offers.length].def.id) : sim.nextWave()));
@@ -648,13 +652,14 @@ describe('BattleSim determinism', () => {
         continue;
       }
       log.push(...sim.update(37 + (tick % 5) * 11));
-      if (sim.state.phase !== 'spawning' || sim.state.enemies.length === 0) continue;
+      if (sim.state.phase !== 'spawning' || (sim.state.enemies.length === 0 && sim.bossTargets().length === 0)) continue;
       if (tick % 13 === 0) {
         typeNumber(sim, 1);
         log.push(...sim.submit());
       } else if (tick % 90 === 0) {   // slow play: armed enemies get to fire
-        log.push(...answer(sim, lowestEnemy(sim).fact.answer));
+        log.push(...answer(sim, (sim.state.enemies.length > 0 ? lowestEnemy(sim) : sim.bossTargets()[0]).fact.answer));
       }
+
     }
     return JSON.stringify({ state: sim.state, records: sim.records, log });
   }

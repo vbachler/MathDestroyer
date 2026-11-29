@@ -1,10 +1,14 @@
+import { BossMusic } from './BossMusic';
 import { alienChatter } from './chatter';
 import { Voice, rnd } from './dsp';
 import { HangarBed } from './Hangar';
 import type { Buffers, Bus } from './dsp';
 import { Tension } from './Tension';
 
-export type AmbienceKind = 'battle' | 'menu' | 'map';
+export type AmbienceKind = 'battle' | 'menu' | 'map' | 'boss';
+
+/** The adaptive layer of a bed (battle: Tension, boss: BossMusic). */
+interface Layer { setTarget(level: number): void; stop(fade?: number): void; }
 
 /** Trim on the drone and air layers: the bed sits ~20 dB under the effects, felt more than heard. */
 const BED_LEVEL = 0.2;
@@ -39,6 +43,11 @@ const BEDS: Record<AmbienceKind, BedSpec> = {
     drone: [[55, 'sawtooth', 0.09], [55.25, 'sawtooth', 0.08], [82.41, 'sine', 0.1]],
     cutoff: 150, air: 520, airLevel: 0.04, events: [18, 35],
   },
+  // Boss: a darker D1 + Ab1 tritone under the BossMusic layer (drums, bass, alarm, pads).
+  boss: {
+    drone: [[36.71, 'sawtooth', 0.14], [36.9, 'sawtooth', 0.12], [51.91, 'sine', 0.16]],
+    cutoff: 120, air: 300, airLevel: 0.06, events: null,
+  },
 };
 
 interface Bed {
@@ -46,7 +55,7 @@ interface Bed {
   gain: GainNode;
   nodes: AudioNode[];
   sources: AudioScheduledSourceNode[];
-  tension: Tension | null;
+  tension: Layer | null;
   eventTimer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -203,7 +212,9 @@ export class Ambience {
 
     const bed: Bed = {
       kind, gain, nodes, sources, eventTimer: null,
-      tension: kind === 'battle' ? new Tension(ctx, gain, this.bus.wet) : null,
+      tension: kind === 'battle' ? new Tension(ctx, gain, this.bus.wet)
+        : kind === 'boss' ? new BossMusic(ctx, gain, this.bus.wet, this.bus.buffers) : null,
+
     };
     if (spec.events) this.scheduleEvent(bed, spec.events, true);
     return bed;

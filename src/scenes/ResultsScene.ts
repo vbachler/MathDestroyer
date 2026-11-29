@@ -2,8 +2,10 @@ import Phaser from 'phaser';
 import { app } from '../app';
 import { formatSolved } from '../core/facts';
 import { MAX_PLANET_LEVEL, masteryBand } from '../core/mastery';
+import type { BossFaction } from '../core/bosses';
 import type { Fact } from '../core/types';
-import { battleBgFor, hasImage } from '../fx/assets';
+import { battleBgFor, BOSS_COLOR, bossLookFor, hasImage } from '../fx/assets';
+import { TEX } from '../fx/textures';
 import { Starfield } from '../fx/Starfield';
 import { Button } from '../ui/Button';
 import { percentText } from '../ui/format';
@@ -22,6 +24,8 @@ export interface ResultsSceneData {
   /** Planet mastery (level / 5) before and after the mission. */
   masteryBefore: number;
   masteryAfter: number;
+  /** Set on a boss win: "BOSS DEFEATED" headline with the boss image. */
+  boss?: { faction: BossFaction; nameKey: string } | null;
 }
 
 /** Planet level as "level / 5" for a mastery fraction. */
@@ -73,7 +77,10 @@ export class ResultsScene extends Phaser.Scene {
     });
 
     const outcome = data.won ? COLORS.ok : COLORS.danger;
-    this.add.text(CX, OUTCOME_Y, t(data.won ? 'battle.results.victory' : 'battle.results.defeat').toUpperCase(),
+    const bossWin = data.won && data.boss;
+    if (bossWin) this.buildBoss(data.boss as NonNullable<ResultsSceneData['boss']>);
+    const headline = bossWin ? 'battle.results.bossDefeated' : data.won ? 'battle.results.victory' : 'battle.results.defeat';
+    this.add.text(CX, OUTCOME_Y, t(headline).toUpperCase(),
       capsStyle({ fontSize: `${SIZES.title}px`, color: data.won ? CSS.ok : CSS.danger, letterSpacing: LETTER_SPACING.wide }))
       .setOrigin(0.5);
     const rule = this.add.graphics();
@@ -95,7 +102,26 @@ export class ResultsScene extends Phaser.Scene {
     this.input.keyboard?.once('keydown-SPACE', toMap);
   }
 
+  /** The defeated boss above the headline: its image (or the tinted fallback hull) in its glow, and its name. */
+  private buildBoss(boss: NonNullable<ResultsSceneData['boss']>): void {
+    const color = BOSS_COLOR[boss.faction];
+    const look = bossLookFor(boss.faction, (k) => hasImage(this, k));
+    const y = 52;
+    this.add.image(CX, y, TEX.glow).setTint(color).setBlendMode(Phaser.BlendModes.ADD).setScale(300 / 128, 110 / 128).setAlpha(0.35);
+    const key = hasImage(this, look.texture) ? look.texture : TEX.enemy;
+    const img = this.add.image(CX, y, key);
+    // Own (wide) art 220 px wide; the fallback hull lying across, as a wreck.
+    if (look.own) img.setScale(220 / img.width);
+    else img.setScale(100 / img.width).setRotation(Math.PI / 2 - 0.12);
+    if (look.tint !== null) img.setTint(look.tint);
+    img.setAlpha(0.85);
+    this.add.text(CX, OUTCOME_Y - 24, app.i18n.t(boss.nameKey).toUpperCase(), capsStyle({
+      fontSize: `${SIZES.small}px`, color: `#${color.toString(16).padStart(6, '0')}`, letterSpacing: LETTER_SPACING.wide,
+    })).setOrigin(0.5, 1);
+  }
+
   update(_time: number, delta: number): void {
+
     this.starfield?.update(delta);
   }
 

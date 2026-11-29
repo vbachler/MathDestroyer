@@ -1,4 +1,6 @@
+import { BOSS_CREDITS_MULT } from './bosses';
 import type { SaveData } from './save';
+
 
 export interface ModuleDef { id: string; nameKey: string; descKey: string; maxTier: number; costs: number[]; }
 
@@ -52,10 +54,12 @@ export function nextModuleCost(modules: Record<string, number>, moduleId: string
   return tier >= m.maxTier ? null : m.costs[tier];
 }
 
+/** Credits of a mission; a won boss fight (`bossWin`) pays BOSS_CREDITS_MULT (3) times a normal win. */
 export function missionCredits(args: { score: number; won: boolean; domesStanding: number;
-                                       salvageTier: number; }): number {
-  const { score, won, domesStanding, salvageTier } = args;
-  return Math.round((score / 10 + (won ? 30 : 0) + 5 * domesStanding) * (1 + 0.2 * salvageTier));
+                                       salvageTier: number; bossWin?: boolean }): number {
+  const { score, won, domesStanding, salvageTier, bossWin } = args;
+  const credits = Math.round((score / 10 + (won ? 30 : 0) + 5 * domesStanding) * (1 + 0.2 * salvageTier));
+  return won && bossWin ? credits * BOSS_CREDITS_MULT : credits;
 }
 
 /** Buys the next tier. Returns a new SaveData, or null if unaffordable, maxed or unknown. */

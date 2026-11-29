@@ -1,5 +1,6 @@
 import type { AnswerRecord } from './battle';
 import { SECTORS, planetById, sectorById, systemById } from './content';
+import { INITIAL_CONTACTS } from './enemies';
 import { MAX_PLANET_LEVEL, applyOutcome, applyPlanetResult, emptyProgress, emptyStats } from './mastery';
 import type { FactStats, Locale, PlanetProgress } from './types';
 
@@ -15,6 +16,10 @@ export interface SaveData {
   totals: { missions: number; wins: number; bestScore: Record<string, number> }; // bestScore by planetId
   story: { seen: string[] };      // skill ids whose intro has been shown; loadSave fills it for older saves
   location: Location;             // where the player's ship is; default: first system of add-5 (new players start in addition)
+  /** Enemy types met (`faction:class`, e.g. `hive:frigate`); always holds INITIAL_CONTACTS. */
+  contacts: string[];
+  /** Ids of the bosses defeated (BossDef.id, e.g. `boss:add-5`); loadSave fills `[]` for older saves. */
+  bossesDefeated: string[];
 }
 /** The player's position on the galaxy map. */
 export interface Location { sectorId: string; systemId: string; }
@@ -63,7 +68,14 @@ export function defaultSave(): SaveData {
     totals: { missions: 0, wins: 0, bestScore: {} },
     story: { seen: [] },
     location: defaultLocation(),
+    contacts: [...INITIAL_CONTACTS],
+    bossesDefeated: [],
   };
+}
+
+/** The save with one more met enemy type (unchanged copy when it is known already). */
+export function addContact(save: SaveData, key: string): SaveData {
+  return { ...save, contacts: save.contacts.includes(key) ? [...save.contacts] : [...save.contacts, key] };
 }
 
 type Obj = Record<string, unknown>;
@@ -162,6 +174,8 @@ export function migrate(raw: unknown): SaveData {
     },
     story: { seen: stringList(story.seen) },
     location: sanitizeLocation(raw.location),
+    contacts: [...INITIAL_CONTACTS.filter((k) => !stringList(raw.contacts).includes(k)), ...stringList(raw.contacts)],
+    bossesDefeated: stringList(raw.bossesDefeated),
   };
 }
 
@@ -185,10 +199,11 @@ export function writeSave(storage: StorageAdapter, save: SaveData): void {
 }
 
 /** Applies mission results: mastery records (by statId), planet progress (needs the mission's
- *  accuracy), credits, totals. Pure. */
+ *  accuracy), credits, totals, and a won boss fight (`bossId`) to bossesDefeated. Pure. */
 export function applyMission(save: SaveData, args: { planetId: string; records: AnswerRecord[];
-  credits: number; score: number; won: boolean; accuracy: number; now: number }): SaveData {
-  const { planetId, records, credits, score, won, accuracy, now } = args;
+  credits: number; score: number; won: boolean; accuracy: number; now: number; bossId?: string | null }): SaveData {
+  const { planetId, records, credits, score, won, accuracy, now, bossId } = args;
+  const beaten = won && bossId && !save.bossesDefeated.includes(bossId);
   const stats = { ...save.stats };
   for (const r of records) {
     stats[r.factId] = applyOutcome(stats[r.factId] ?? emptyStats(), r.outcome, r.responseMs, now);
@@ -207,7 +222,10 @@ export function applyMission(save: SaveData, args: { planetId: string; records: 
     modules: { ...save.modules },
     story: { seen: [...save.story.seen] },
     location: { ...save.location },
+    contacts: [...save.contacts],
+    bossesDefeated: beaten ? [...save.bossesDefeated, bossId] : [...save.bossesDefeated],
     totals: {
+
       missions: save.totals.missions + 1,
       wins: save.totals.wins + (won ? 1 : 0),
       bestScore: { ...save.totals.bestScore, [planetId]: Math.max(prevBest, score) },

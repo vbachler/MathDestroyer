@@ -135,7 +135,7 @@ export class Sfx {
     }
   }
 
-  /** Battle dread level 0..1 (lowest enemy's approach); smoothed inside. No-op outside battle ambience. */
+  /** Battle dread level 0..1 (lowest enemy's approach); smoothed inside. In the boss ambience: 1 = enraged (hi-hat layer). */
   setTension(level: number): void {
     this.tension = level;
     this.ambience?.setTension(level);
@@ -831,6 +831,67 @@ export class Sfx {
       const gg = v.gain(0);
       v.env(gg.gain, gs, 0.2, 0.16, gs + 1.05);
       v.chain(groan, v.filter('lowpass', 300, 5), gg, v.out);
+    });
+  }
+
+  /**
+   * Boss barrage charging for `durationSec`: a deep alien hum (two detuned saws 40 -> 110 Hz,
+   * ring-modulated, through a low-pass opening 150 -> 1800 Hz) with a pulsing throb speeding up
+   * 4 -> 18 Hz and a thin rising whistle. It ends just as the shot leaves.
+   */
+  bossCharge(durationSec: number): void {
+    const v = this.begin(Prio.Weapon, 0.9, 0.35);
+    if (!v) return;
+    this.safely(() => {
+      const t = v.t0;
+      const dur = Math.min(6, Math.max(0.3, durationSec));
+      const end = t + dur;
+      const lp = v.filter('lowpass', 150, 7);
+      v.sweep(lp.frequency, t, 150, 1800, end);
+      for (const d of [0, 23]) {
+        const o = v.osc('sawtooth', 40, t, end + 0.1);
+        o.detune.value = d;
+        v.sweep(o.frequency, t, 40, 110, end);
+        o.connect(lp);
+      }
+      const ring = v.gain(0.5);
+      const mod = v.osc('sine', 4, t, end + 0.1);
+      v.sweep(mod.frequency, t, 4, 18, end);
+      v.chain(mod, v.gain(0.5), ring.gain);
+      const g = v.gain(0);
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(0.3, end);
+      g.gain.exponentialRampToValueAtTime(FLOOR, end + 0.08);
+      v.chain(lp, ring, g, v.out);
+      const whistle = v.osc('sine', 600, t, end + 0.1);
+      v.sweep(whistle.frequency, t, 600, 2600, end);
+      const wg = v.gain(0);
+      wg.gain.setValueAtTime(0, t);
+      wg.gain.linearRampToValueAtTime(0.02, end);
+      wg.gain.exponentialRampToValueAtTime(FLOOR, end + 0.06);
+      v.chain(whistle, wg, v.out);
+    });
+  }
+
+  /**
+   * The boss blows up: three deep booms over ~0.5 s (sine 55 -> 18 Hz with brown noise), a long
+   * tearing groan and a rain of debris in the reverb. About 3 s.
+   */
+  bossExplosion(): void {
+    const v = this.begin(Prio.Weapon, 1.2, 0.6);
+    if (!v) return;
+    this.safely(() => {
+      const t = v.t0;
+      this.boom(v, t, 55, 18, 2.2, 0.95, 600, 0.9);
+      this.boom(v, t + 0.22, 75, 24, 1.4, 0.6, 500, 0.5);
+      this.boom(v, t + 0.5, 48, 16, 2.4, 0.7, 380, 0.6);
+      const groan = v.osc('sawtooth', 70, t + 0.1, t + 2.6);
+      v.sweep(groan.frequency, t + 0.1, 70, 28, t + 2.5);
+      const gg = v.gain(0);
+      v.env(gg.gain, t + 0.1, 0.3, 0.2, t + 2.5);
+      v.chain(groan, v.shaper(3), v.filter('lowpass', 420, 4), gg, v.out);
+      v.send(gg, 0.8);
+      this.debris(v, t + 0.3, 2.4, 300, 2600, 1.2);
     });
   }
 

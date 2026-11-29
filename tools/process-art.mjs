@@ -21,6 +21,13 @@ const CRAWLERS = {
   crawler_e: 'stalker', crawler_f: 'drifter', crawler_g: 'wraith',
 };
 const SHIPS = ['ship_enemy_a', 'ship_enemy_b', 'ship_enemy_c', 'ship_player', 'station_orbital'];
+// Faction ships (v10), art-src/enemy_<faction>_<class>.png. Optional: the game tints raider hulls
+// until they exist, so a missing source is skipped quietly (keep in sync with src/fx/assets.ts).
+const FACTION_SHIPS = ['raider', 'hive', 'machine', 'void'].flatMap((f) =>
+  ['scout', 'gunship', 'frigate', 'drone', 'carrier'].filter((c) => !(f === 'raider' && c === 'scout')).map((c) => `enemy_${f}_${c}`));
+// Bosses (v11), art-src/boss_<faction>.png, a wide top view (nose down). Optional like the faction ships:
+// the game builds a tinted composite hull until they exist (keep in sync with src/fx/assets.ts).
+const BOSS_SHIPS = ['raider', 'hive', 'machine', 'void', 'final'].map((f) => `boss_${f}`);
 const PLANETS = ['planet_1', 'planet_2', 'planet_3', 'planet_4', 'planet_5', 'planet_6', 'planet_7', 'planet_8'];
 const PORTRAITS = ['portrait_tarrow', 'portrait_kito', 'portrait_abacus'];
 const ICONS = ['slowField', 'autoTurret', 'overcharge', 'salvage', 'repairDrone', 'shield', 'hull', 'targeting',
@@ -28,6 +35,8 @@ const ICONS = ['slowField', 'autoTurret', 'overcharge', 'salvage', 'repairDrone'
 
 const JPEG = { quality: 86, mozjpeg: true, chromaSubsampling: '4:4:4' };
 const SHIP_BOX = 256;
+/** Bosses are drawn ~560 px wide: a larger square frame keeps them sharp. */
+const BOSS_BOX = 768;
 const CRAWLER_BOX = 512;
 const PLANET_SIZE = 256;
 const DASH_WIDTH = 1920;
@@ -806,6 +815,16 @@ for (const n of BACKGROUNDS) await job(n, `bg/${n}.jpg`, background);
 await job('dash_strip', 'ui/dash.png', dashStrip);
 await hangarGuns();
 for (const n of SHIPS) await job(n, `ships/${n}.png`, chromaKey(SHIP_BOX));
+const factionShipsPresent = FACTION_SHIPS.filter((n) => existsSync(path.join(SRC, `${n}.png`)));
+for (const n of factionShipsPresent) await job(n, `ships/${n}.png`, chromaKey(SHIP_BOX));
+if (factionShipsPresent.length < FACTION_SHIPS.length) {
+  console.log(`note: ${FACTION_SHIPS.length - factionShipsPresent.length} faction ship(s) without art, tinted raider hulls stand in`);
+}
+const bossShipsPresent = BOSS_SHIPS.filter((n) => existsSync(path.join(SRC, `${n}.png`)));
+for (const n of bossShipsPresent) await job(n, `ships/${n}.png`, chromaKey(BOSS_BOX));
+if (bossShipsPresent.length < BOSS_SHIPS.length) {
+  console.log(`note: ${BOSS_SHIPS.length - bossShipsPresent.length} boss(es) without art, composite tinted hulls stand in`);
+}
 for (const [n, kind] of Object.entries(CRAWLERS)) {
   await job(n, `crawlers/${kind}.png`, chromaKey(CRAWLER_BOX, { shadows: true, holes: HOLE_KINDS.has(kind) }));
 }
@@ -825,6 +844,9 @@ const expected = [
   ...Object.values(CRAWLERS).map((kind) => `assets/crawlers/${kind}.png`),
   ...Object.values(CRAWLERS).map((kind) => `assets/crawlers/${kind}_walk.png`),
   ...SHIPS.map((n) => `assets/ships/${n}.png`),
+  ...FACTION_SHIPS.map((n) => `assets/ships/${n}.png`),
+  ...BOSS_SHIPS.map((n) => `assets/ships/${n}.png`),
+
   ...PLANETS.map((n) => `assets/planets/${n}.png`),
   ...PORTRAITS.map((n) => `assets/portraits/${n}.jpg`),
   ...ICONS.map((id) => `assets/icons/${id}.jpg`),

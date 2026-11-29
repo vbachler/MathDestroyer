@@ -1,12 +1,13 @@
 import Phaser from 'phaser';
 import { app } from '../app';
+import { bossFor } from '../core/bosses';
 import { SYSTEMS, planetById, sectorById, sectorOfPlanet, systemById } from '../core/content';
 import { WORLD_H, WORLD_W, planetHold } from '../core/galaxy';
 import { masteryBand, planetMastery } from '../core/mastery';
 import { callFor, markSeen, sectorCalls } from '../core/story';
 import type { Call } from '../core/story';
 import type { SystemDef } from '../core/types';
-import { IMG, planetImageFor, portraitFor, voiceUrlFor } from '../fx/assets';
+import { IMG, bossVoiceUrlFor, planetImageFor, portraitFor, voiceUrlFor } from '../fx/assets';
 import { addBackdrop, addShade } from '../fx/backdrop';
 import { GalaxyView } from '../fx/GalaxyView';
 import {
@@ -409,18 +410,24 @@ export class StarMapScene extends Phaser.Scene {
       app.sfx.alienChatter(undefined, 0.4);
     }
     this.anchorClock = ANCHOR_CHECK_MS;
+    // A boss planet's call carries the boss line (skill intros keep their own text).
+    const boss = bossFor(planet.id);
+    const bossLine = boss !== null && !isIntroCall(call);
+    const messageKey = bossLine && boss ? `battle.boss.${boss.faction}.call` : call.storyKey;
     this.card.open({
       kind: call.kind,
-      portrait: portraitFor(call.sender),
-      sender: t(`story.sender.${call.sender}`),
-      message: t(call.storyKey, call.params),
+      portrait: portraitFor(bossLine ? 'tarrow' : call.sender),
+      sender: t(`story.sender.${bossLine ? 'tarrow' : call.sender}`),
+      message: bossLine ? t(messageKey) : t(call.storyKey, call.params),
+      bossTag: boss ? t('battle.boss.tag') : null,
       planetTexture: planetImageFor(planet.id),
       planetName: planet.name,
       mastery: m,
       masteryText: percentText(app.i18n, m),
       masteryColor: BAND_COLORS[masteryBand(m)],
       goLabel: t('meta.starmap.go'),
-      voiceUrls: voiceUrlFor(call.storyKey, app.i18n.locale),
+      voiceUrls: bossLine ? bossVoiceUrlFor(messageKey, app.i18n.locale) : voiceUrlFor(messageKey, app.i18n.locale),
+
       volume: app.save.settings.sfxVolume,
     }, CARD_ANCHORS[anchorCard(x, y, r)]);
   }

@@ -26,6 +26,8 @@ export interface CallCardContent {
   goLabel: string;
   voiceUrls: readonly string[];
   volume: number;
+  /** Boss planet (v11): the red tag text (e.g. "BOSS"); null or omitted = none. */
+  bossTag?: string | null;
 }
 
 const PAD = 12;
@@ -55,6 +57,7 @@ export class CallCard extends Phaser.GameObjects.Container {
   private readonly planetText: Phaser.GameObjects.Text;
   private readonly masteryText: Phaser.GameObjects.Text;
   private readonly goButton: Button;
+  private readonly bossText: Phaser.GameObjects.Text;
   private readonly voice = new VoiceLine();
   private typing: Phaser.Time.TimerEvent | null = null;
   private fullMessage = '';
@@ -84,8 +87,11 @@ export class CallCard extends Phaser.GameObjects.Container {
       .setOrigin(0, 0.5);
     this.goButton = new Button(scene, CARD_W - PAD - GO_W / 2, ROW_Y, '', () => this.go(),
       { width: GO_W, height: GO_H, fontSize: SIZES.body, variant: 'primary' });
+    this.bossText = scene.add.text(CARD_W - PAD - 24, PAD + 7, '', capsStyle({
+      fontSize: `${SIZES.small}px`, color: CSS.bg, letterSpacing: LETTER_SPACING.caps,
+    })).setOrigin(1, 0.5);
     this.add([blocker, this.frame, this.portrait, this.senderText, this.msgText, this.thumb, this.thumbRing,
-      this.planetText, this.masteryText, this.goButton]);
+      this.planetText, this.masteryText, this.goButton, this.bossText]);
     scene.add.existing(this);
     this.once(Phaser.GameObjects.Events.DESTROY, () => this.silence());
   }
@@ -116,7 +122,7 @@ export class CallCard extends Phaser.GameObjects.Container {
     this.setPosition(anchor.x + (fromRight ? SLIDE : -SLIDE), anchor.y).setVisible(true).setAlpha(0);
     scene.tweens.add({ targets: this, x: anchor.x, alpha: 1, duration: 260, ease: 'Cubic.easeOut' });
 
-    this.drawFrame(content.kind);
+    this.drawFrame(content.kind, content.bossTag ?? null);
     if (hasImage(scene, content.portrait)) {
       this.portrait.setTexture(content.portrait).setDisplaySize(PORTRAIT, PORTRAIT).clearTint().setVisible(true);
     } else {
@@ -194,12 +200,20 @@ export class CallCard extends Phaser.GameObjects.Container {
     this.typing = null;
   }
 
-  private drawFrame(kind: CallKind): void {
+  private drawFrame(kind: CallKind, bossTag: string | null): void {
     const g = this.frame;
     g.clear();
     g.fillStyle(COLORS.bg, 0.84);
     g.fillRect(0, 0, CARD_W, CARD_H);
-    drawBrackets(g, 0, 0, CARD_W, CARD_H, COLORS.primary, 0.85, 12);
+    drawBrackets(g, 0, 0, CARD_W, CARD_H, bossTag ? COLORS.danger : COLORS.primary, 0.85, 12);
+    this.bossText.setText(bossTag ? bossTag.toUpperCase() : '').setVisible(!!bossTag);
+    if (bossTag) {
+      // Red "BOSS" tag left of the kind glyph.
+      const w = this.bossText.width + 10;
+      g.fillStyle(COLORS.danger, 0.95);
+      g.fillRect(this.bossText.x - w + 5, PAD, w, 15);
+    }
+
     g.lineStyle(1, COLORS.primary, 0.18);
     g.lineBetween(PAD, ROW_Y - 25.5, CARD_W - PAD, ROW_Y - 25.5);
     // Portrait frame: thin amber line.

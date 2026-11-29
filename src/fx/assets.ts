@@ -1,5 +1,9 @@
 import type Phaser from 'phaser';
+import { BOSS_FACTIONS } from '../core/bosses';
+import type { BossFaction } from '../core/bosses';
 import { sectorOfPlanet } from '../core/content';
+import { ENEMY_CLASSES, FACTIONS } from '../core/enemies';
+import type { EnemyClass, Faction } from '../core/enemies';
 import { stableHash } from '../core/story';
 import type { SenderId } from '../core/story';
 import type { Locale } from '../core/types';
@@ -75,6 +79,28 @@ export const IMG = {
   },
 } as const;
 
+/** Texture key of a faction ship image (raider scouts use the three IMG.ships.enemy* variants). */
+export const factionShipKey = (faction: Faction, cls: EnemyClass): string => `enemy_${faction}_${cls}`;
+
+/** Every faction/class ship image except the raider scout (it keeps ship_enemy_a/b/c). */
+export const FACTION_SHIP_KEYS: readonly string[] = FACTIONS.flatMap((f) => ENEMY_CLASSES
+  .filter((c) => !(f === 'raider' && c === 'scout')).map((c) => factionShipKey(f, c)));
+
+/** Faction colour: tint of the fallback hull, engine glow, shield flash and contact card frame. */
+export const FACTION_COLOR: Readonly<Record<Faction, number>> = {
+  raider: 0xff5a4f,
+  hive: 0xc8892a,
+  machine: 0x8fd6e8,
+  void: 0xa060e0,
+};
+
+/** Texture key of a boss image (`ships/boss_<faction>.png`, optional). */
+export const bossShipKey = (faction: BossFaction): string => `boss_${faction}`;
+export const BOSS_SHIP_KEYS: readonly string[] = BOSS_FACTIONS.map(bossShipKey);
+
+/** Boss colour: engine glow, generators, shield dome, hp bar; the final boss is crimson. */
+export const BOSS_COLOR: Readonly<Record<BossFaction, number>> = { ...FACTION_COLOR, final: 0xff2f5a };
+
 const BATTLE_BGS = [IMG.bg.battleOcean, IMG.bg.battleDesert, IMG.bg.battleIce] as const;
 const ENEMY_SHIPS = [IMG.ships.enemyA, IMG.ships.enemyB, IMG.ships.enemyC] as const;
 
@@ -86,6 +112,8 @@ export const ASSET_URLS: Readonly<Record<string, string>> = {
   [IMG.ui.gunRight]: 'assets/ui/gun_right.png',
   ...Object.fromEntries(Object.entries(IMG.crawlers).map(([kind, k]) => [k, `assets/crawlers/${kind}.png`])),
   ...Object.fromEntries(Object.values(IMG.ships).map((k) => [k, `assets/ships/${k}.png`])),
+  ...Object.fromEntries(FACTION_SHIP_KEYS.map((k) => [k, `assets/ships/${k}.png`])),
+  ...Object.fromEntries(BOSS_SHIP_KEYS.map((k) => [k, `assets/ships/${k}.png`])),
   ...Object.fromEntries(IMG.planets.map((k) => [k, `assets/planets/${k}.png`])),
   ...Object.fromEntries(Object.values(IMG.portraits).map((k) => [k, `assets/portraits/${k}.jpg`])),
   ...Object.fromEntries(Object.entries(IMG.icons).map(([id, k]) => [k, `assets/icons/${id}.jpg`])),
@@ -159,7 +187,50 @@ export function enemyImageFor(enemyId: number): string {
   return ENEMY_SHIPS[((enemyId % ENEMY_SHIPS.length) + ENEMY_SHIPS.length) % ENEMY_SHIPS.length];
 }
 
+/** Raider image standing in for a class until its own art exists. */
+const FALLBACK_HULL: Readonly<Record<Exclude<EnemyClass, 'scout'>, string>> = {
+  gunship: IMG.ships.enemyB,
+  frigate: IMG.ships.enemyA,
+  carrier: IMG.ships.enemyA,
+  drone: IMG.ships.enemyC,
+};
+
+/** Image of an enemy and the tint to draw it with (null = none). */
+export interface EnemyLook { texture: string; tint: number | null; }
+
+/**
+ * Image of an enemy ship: `ships/enemy_<faction>_<class>.png` when it loaded (`has`), else the
+ * raider image of the closest class tinted with the faction colour (raider: untinted). Raider
+ * scouts always use the a/b/c variants by id.
+ */
+export function enemyLookFor(faction: Faction, cls: EnemyClass, enemyId: number, has: (key: string) => boolean): EnemyLook {
+  if (faction === 'raider' && cls === 'scout') return { texture: enemyImageFor(enemyId), tint: null };
+  const own = factionShipKey(faction, cls);
+  if (has(own)) return { texture: own, tint: null };
+  const texture = cls === 'scout' ? enemyImageFor(enemyId) : FALLBACK_HULL[cls];
+  return { texture, tint: faction === 'raider' ? null : FACTION_COLOR[faction] };
+}
+
+/** Image of a boss: its own art (`own`, a wide picture) when it loaded, else the faction's carrier look
+ *  (the final boss: raider_c in crimson) that the scene builds into a big composite hull. */
+export interface BossLook { own: boolean; texture: string; tint: number | null; }
+
+export function bossLookFor(faction: BossFaction, has: (key: string) => boolean): BossLook {
+  const own = bossShipKey(faction);
+  if (has(own)) return { own: true, texture: own, tint: null };
+  if (faction === 'final') return { own: false, texture: IMG.ships.enemyC, tint: BOSS_COLOR.final };
+  const look = enemyLookFor(faction, 'carrier', 0, has);
+  // A raider carrier without its own art is the untinted raider hull: give the boss a dark red cast.
+  return { own: false, texture: look.texture, tint: look.tint ?? (faction === 'raider' ? 0xd08880 : null) };
+}
+
+/** Candidate URLs of an optional boss radio voice clip (`voice/boss/<key>.wav`). */
+export function bossVoiceUrlFor(key: string, locale: Locale): string[] {
+  return voiceUrlFor(key, locale);
+}
+
 /** Crawler kinds (the same union as core/boarding's CrawlerKind). */
+
 export type CrawlerImageKind = keyof typeof IMG.crawlers;
 
 /** Image of a boarding crawler; check hasImage() and use the procedural fallback (fx/textures) when missing. */

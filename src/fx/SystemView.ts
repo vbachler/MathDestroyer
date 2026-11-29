@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { bossFor } from '../core/bosses';
 import { planetHold, underAttack } from '../core/galaxy';
 import { masteryBand, planetMastery } from '../core/mastery';
 import { stableHash } from '../core/names';
@@ -6,7 +7,7 @@ import type { CallKind } from '../core/story';
 import type { ProgressHolder, SystemDef } from '../core/types';
 import { capsStyle } from '../ui/TextStyles';
 import { drawRing } from '../ui/glyphs';
-import { drawCallBlip, drawStaticSigil, kindColor } from '../ui/mapGlyphs';
+import { drawBossGlyph, drawCallBlip, drawStaticSigil, kindColor } from '../ui/mapGlyphs';
 import { sunColors } from '../ui/mapPalette';
 import { drawBrackets } from '../ui/Panel';
 import { BAND_COLORS, COLORS, CSS, DEPTH, LETTER_SPACING, SIZES } from '../ui/theme';
@@ -38,6 +39,9 @@ interface PlanetSprite {
   mastery: number;
   hostile: boolean;
   attack: boolean;
+  /** Boss planet (v11): its boss id, and whether that boss is defeated (ring dimmed). */
+  bossId: string | null;
+  bossDown: boolean;
   /** Label side: 1 right, -1 left; label alpha (0 when it has no room). */
   side: number;
   labelAlpha: number;
@@ -77,7 +81,7 @@ export class SystemView {
   }
 
   /** Builds the view for a system (replaces the previous one). */
-  show(system: SystemDef, save: ProgressHolder, now: number): void {
+  show(system: SystemDef, save: ProgressHolder & { bossesDefeated?: readonly string[] }, now: number): void {
     const scene = this.scene;
     this.root.removeAll(true);
     this.system = system;
@@ -113,7 +117,7 @@ export class SystemView {
       })).setOrigin(0, 1).setAlpha(0);
       return {
         id: p.id, img, label, size, rx, speed: orbitSpeed(rx), angle: p.angle, front: inFront(p.angle),
-        mastery: 0, hostile: false, attack: false, side: 1, labelAlpha: 0,
+        mastery: 0, hostile: false, attack: false, bossId: bossFor(p.id)?.id ?? null, bossDown: false, side: 1, labelAlpha: 0,
       };
     });
     // Draw order: orbits, far planets, sun, near planets, decorations and labels.
@@ -128,12 +132,13 @@ export class SystemView {
     this.chooseLabelSides();
   }
 
-  /** Re-reads mastery, hold and attack state of the planets. */
-  refresh(save: ProgressHolder, now: number): void {
+  /** Re-reads mastery, hold, attack and boss state of the planets. */
+  refresh(save: ProgressHolder & { bossesDefeated?: readonly string[] }, now: number): void {
     for (const p of this.planets) {
       p.mastery = planetMastery(p.id, save);
       p.hostile = planetHold(p.id, save) === 'hostile';
       p.attack = underAttack(p.id, save, now);
+      p.bossDown = p.bossId !== null && (save.bossesDefeated ?? []).includes(p.bossId);
     }
   }
 
@@ -215,7 +220,7 @@ export class SystemView {
     let kept = 0;
     // Inner planets first: they sit closest to the sun and are the hardest to place.
     for (const p of this.planets) {
-      const w = p.label.width;
+      const w = p.label.width + (p.bossId ? 18 : 0);
       const h = p.label.height;
       const y1 = p.img.y - p.size / 2 - LABEL_RISE + 4;
       const y0 = y1 - h;
@@ -251,6 +256,14 @@ export class SystemView {
       const y = p.img.y;
       const r = p.size / 2;
       drawRing(g, x, y, r + 4, p.mastery, BAND_COLORS[masteryBand(p.mastery)], 1.5);
+      if (p.bossId) {
+        // Boss ring: red, slowly breathing; dimmed once the boss is defeated.
+        const a = p.bossDown ? 0.28 : 0.7 + 0.25 * Math.sin(time / 380);
+        g.lineStyle(2, COLORS.danger, a);
+        g.strokeCircle(x, y, r + 9);
+        g.lineStyle(1, COLORS.danger, a * 0.45);
+        g.strokeCircle(x, y, r + 12.5);
+      }
       if (p.hostile) drawStaticSigil(g, x - r - 4, y - r - 2, 11, COLORS.danger, 0.95);
       if (p.attack) {
         g.lineStyle(1.2, COLORS.danger, 0.85 * (1 - pulse));
@@ -270,7 +283,12 @@ export class SystemView {
         g.lineStyle(1, COLORS.text, 0.35 * a);
         g.lineBetween(x + p.side * r * 0.72, y - r * 0.72, lx - p.side * 4, ly + 3);
         g.lineBetween(lx - p.side * 4, ly + 3, lx + p.side * label.width, ly + 3);
+        if (p.bossId) {
+          drawBossGlyph(g, lx + p.side * (label.width + 11), ly - label.height / 2 + 1, 11, COLORS.danger,
+            a * (p.bossDown ? 0.45 : 1.15));
+        }
       }
+
     }
   }
 }

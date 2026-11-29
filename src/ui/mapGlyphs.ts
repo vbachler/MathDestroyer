@@ -174,3 +174,14 @@ export function drawCallBlip(g: G, x: number, y: number, size: number, color: nu
   g.lineStyle(1, color, alpha * 0.7);
   g.strokeCircle(x, y, r);
 }
+
+/** Boss warning: a red triangle with an upward chevron inside (no skull). */
+export function drawBossGlyph(g: G, x: number, y: number, size: number, color: number = COLORS.danger, alpha = 1): void {
+  const r = size / 2;
+  g.lineStyle(1.4, color, alpha);
+  g.strokeTriangle(x, y - r, x + r * 1.05, y + r * 0.8, x - r * 1.05, y + r * 0.8);
+  g.fillStyle(color, alpha);
+  const cy = y + r * 0.18;
+  g.fillTriangle(x, cy - r * 0.42, x + r * 0.42, cy + r * 0.12, x, cy - r * 0.12);
+  g.fillTriangle(x, cy - r * 0.42, x - r * 0.42, cy + r * 0.12, x, cy - r * 0.12);
+}
