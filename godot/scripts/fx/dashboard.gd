@@ -21,6 +21,7 @@ var _streak_text: PText
 var _input_text: PText
 var _caret: PGraphics
 var _stations: PGraphics
+var _stations_text: PText
 var _input_home: float
 var _hull_label: PText
 var _hull_pips: PGraphics
@@ -85,6 +86,11 @@ func _init(parent: Node, labels: Dictionary) -> void:
 	_stations = PGraphics.new()
 	_stations.z_index = depth + 1
 	add_child(_stations)
+	var rs: Dictionary = screens.right
+	_stations_text = PText.make(self, rs.x + rs.w / 2.0, rs.y + 14 + (rs.h - 14) / 2.0, "", _crt(UiTheme.SIZES.heading))
+	_stations_text.set_origin(0.5)
+	_stations_text.z_index = depth + 1
+	_stations_text.visible = false
 
 	var c: Dictionary = screens.centre
 	_input_home = c.x + c.w / 2.0
@@ -207,6 +213,15 @@ func set_stations(domes: Array) -> void:
 			g.line_style(UiTheme.LINE_WIDTH, UiTheme.DANGER, 1)
 			g.line_between(x + 2, bottom + 2, x + col_w - 2, bottom + 7)
 			g.line_between(x + col_w - 2, bottom + 2, x + 2, bottom + 7)
+
+
+## A number on the right screen instead of the station pips (minefield: mines left in the wave).
+func set_stations_text(value: String) -> void:
+	if _station_sig != "#":
+		_station_sig = "#"
+		_stations.clear()
+		_stations_text.visible = true
+	_set_text(_stations_text, value)
 
 
 ## Wrong answer: the centre readout shakes briefly.

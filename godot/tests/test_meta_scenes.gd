@@ -39,10 +39,10 @@ func _find(node: Node, cls: Variant) -> Array:
 	return out
 
 
-func test_menu_builds_three_buttons_and_the_language_switch() -> void:
+func test_menu_builds_four_buttons_and_the_language_switch() -> void:
 	_begin()
 	var s := _scene("menu")
-	eq(_find(s, UiButton).size(), 5)
+	eq(_find(s, UiButton).size(), 6)
 	_end(s)
 
 
@@ -105,7 +105,8 @@ func test_mastery_shows_every_skill_and_selects_a_cell() -> void:
 
 
 func test_star_map_opens_in_the_system_view_and_delivers_a_call() -> void:
-	_begin()
+	# The chapters seen, so no story cutscene takes over (v12).
+	_begin(Story.mark_story_seen(Save.default_save(), ["prologue", "chapter:typing", "chapter:addition"]))
 	var s = _scene("star_map")
 	eq(s.mode, "system")
 	eq(s.system_view.system_id(), App.save.location.system_id)

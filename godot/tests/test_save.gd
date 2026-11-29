@@ -181,12 +181,18 @@ func test_story_seen_filled_for_older_saves_keeps_distinct_strings_repairs_bad_s
 	old.erase("story")
 	eq(Save.load_save(_memory(_js(old))).story, {"seen": []})
 	eq(Save.migrate({"version": 1, "story": {"seen": ["typing", "typing", 3, null, "addition"]}}).story,
-		{"seen": ["typing", "addition"]})
+		{"seen": ["typing", "addition", "chapter:typing", "chapter:addition"]})
 	for bad in [null, "x", [], {"seen": "typing"}]:
 		eq(Save.migrate({"version": 1, "story": bad}).story, {"seen": []}, str(bad))
 	var store := _memory()
 	Save.write_save(store, _with(Save.default_save(), {"story": {"seen": ["typing"]}}))
-	eq(Save.load_save(store).story.seen, ["typing"])
+	eq(Save.load_save(store).story.seen, ["typing", "chapter:typing"])
+
+
+func test_story_seen_v12_keys_survive_a_round_trip_legacy_skill_ids_become_chapter_keys_once() -> void:
+	var seen := ["prologue", "chapter:addition", "drip:addition.1", "ending", "missing", "chapter:missing"]
+	eq(Save.migrate({"version": 1, "story": {"seen": seen}}).story.seen, seen)
+	eq(Save.migrate({"version": 1, "story": {"seen": ["bogus", "mixed"]}}).story.seen, ["bogus", "mixed", "chapter:mixed"])
 
 
 func test_apply_mission_applies_records_credits_and_totals_without_mutating_the_input() -> void:

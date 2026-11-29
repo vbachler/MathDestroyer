@@ -772,6 +772,9 @@ func _script(seed: int, planet_id: String) -> String:
 		var p: String = sim.state.phase
 		if p == "won" or p == "lost":
 			break
+		if p == "bossIntro":
+			log.append_array(sim.end_boss_intro())
+			continue
 		if p == "waveCleared":
 			var offers := sim.offers()
 			log.append_array(sim.pick_upgrade(offers[tick % offers.size()].def.id) if offers.size() > 0 else sim.next_wave())
@@ -795,13 +798,14 @@ func _script(seed: int, planet_id: String) -> String:
 			}))
 			continue
 		log.append_array(sim.update(37 + (tick % 5) * 11))
-		if sim.state.phase != "spawning" or sim.state.enemies.size() == 0:
+		if sim.state.phase != "spawning" or (sim.state.enemies.size() == 0 and sim.boss_targets().size() == 0):
 			continue
 		if tick % 13 == 0:
 			type_number(sim, 1)
 			log.append_array(sim.submit())
 		elif tick % 90 == 0:   # slow play: armed enemies get to fire
-			log.append_array(answer(sim, lowest_enemy(sim).fact.answer))
+			var t = lowest_enemy(sim) if sim.state.enemies.size() > 0 else sim.boss_targets()[0]
+			log.append_array(answer(sim, t.fact.answer))
 	return JSON.stringify({"state": sim.state, "records": sim.records, "log": log})
 
 

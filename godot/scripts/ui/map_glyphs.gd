@@ -171,3 +171,102 @@ static func draw_call_blip(g: PGraphics, x: float, y: float, size: float, color:
 	g.fill_triangle(x, y + r * 0.55, x + r * 0.4, y, x - r * 0.4, y)
 	g.line_style(1, color, alpha * 0.7)
 	g.stroke_circle(x, y, r)
+
+
+## Boss warning: a red triangle with an upward chevron inside (no skull).
+static func draw_boss_glyph(g: PGraphics, x: float, y: float, size: float, color: int = UiTheme.DANGER, alpha: float = 1.0) -> void:
+	var r := size / 2.0
+	g.line_style(1.4, color, alpha)
+	g.stroke_triangle(x, y - r, x + r * 1.05, y + r * 0.8, x - r * 1.05, y + r * 0.8)
+	g.fill_style(color, alpha)
+	var cy := y + r * 0.18
+	g.fill_triangle(x, cy - r * 0.42, x + r * 0.42, cy + r * 0.12, x, cy - r * 0.12)
+	g.fill_triangle(x, cy - r * 0.42, x - r * 0.42, cy + r * 0.12, x, cy - r * 0.12)
+
+# ---------------------------------------------------------------------- mission types (v13)
+
+## Colour of a mission type (icons, tags, banners).
+const MISSION_COLOR := {
+	"defend": UiTheme.PRIMARY,
+	"convoy": 0x7cc4ff,
+	"rescue": UiTheme.ACCENT,
+	"minefield": 0xff8a3d,
+	"ace": 0xf0c75a,
+	"warlord": UiTheme.DANGER,
+}
+
+
+## Convoy: a long freighter hull pointing right, a bridge block at the back.
+static func draw_freighter_glyph(g: PGraphics, x: float, y: float, size: float, color: int, alpha: float = 1.0) -> void:
+	var r := size / 2.0
+	g.line_style(1.2, color, alpha)
+	g.begin_path()
+	g.move_to(x - r, y - r * 0.28)
+	g.line_to(x + r * 0.55, y - r * 0.28)
+	g.line_to(x + r, y)
+	g.line_to(x + r * 0.55, y + r * 0.28)
+	g.line_to(x - r, y + r * 0.28)
+	g.close_path()
+	g.stroke_path()
+	g.fill_style(color, alpha)
+	g.fill_rect(x - r * 0.85, y - r * 0.55, r * 0.35, r * 0.27)
+	g.line_between(x - r * 0.3, y - r * 0.28, x - r * 0.3, y + r * 0.28)
+	g.line_between(x + r * 0.15, y - r * 0.28, x + r * 0.15, y + r * 0.28)
+
+
+## Rescue: an escape capsule lying across, with a window and a beacon dot.
+static func draw_capsule_glyph(g: PGraphics, x: float, y: float, size: float, color: int, alpha: float = 1.0) -> void:
+	var r := size / 2.0
+	g.line_style(1.2, color, alpha)
+	g.stroke_rounded_rect(x - r, y - r * 0.38, size, r * 0.76, r * 0.36)
+	g.line_between(x - r * 0.3, y, x + r * 0.3, y)
+	g.fill_style(color, alpha)
+	g.fill_circle(x - r * 0.25, y - r * 0.62, maxf(1.2, size * 0.09))
+
+
+## Minefield: a sphere with six spikes.
+static func draw_mine_glyph(g: PGraphics, x: float, y: float, size: float, color: int, alpha: float = 1.0) -> void:
+	var r := size / 2.0
+	g.line_style(1.2, color, alpha)
+	g.stroke_circle(x, y, r * 0.5)
+	for k in 6:
+		var a := (k * PI) / 3 + PI / 6
+		g.line_between(x + cos(a) * r * 0.5, y + sin(a) * r * 0.5, x + cos(a) * r, y + sin(a) * r)
+	g.fill_style(color, alpha)
+	g.fill_circle(x, y, maxf(1.0, size * 0.1))
+
+
+## Ace: a crosshair (ring, four ticks crossing it, empty centre).
+static func draw_crosshair_glyph(g: PGraphics, x: float, y: float, size: float, color: int, alpha: float = 1.0) -> void:
+	var r := size / 2.0
+	g.line_style(1.2, color, alpha)
+	g.stroke_circle(x, y, r * 0.62)
+	g.line_between(x - r, y, x - r * 0.25, y)
+	g.line_between(x + r * 0.25, y, x + r, y)
+	g.line_between(x, y - r, x, y - r * 0.25)
+	g.line_between(x, y + r * 0.25, x, y + r)
+
+
+## The icon of a mission type: shield, freighter, capsule, mine, crosshair, the warlord's red triangle.
+## color -1 = MISSION_COLOR[type].
+static func draw_mission_glyph(g: PGraphics, type: String, x: float, y: float, size: float, color: int = -1, alpha: float = 1.0) -> void:
+	var c: int = MISSION_COLOR.get(type, UiTheme.PRIMARY) if color < 0 else color
+	match type:
+		"defend": draw_defend_glyph(g, x, y, size, c, alpha)
+		"convoy": draw_freighter_glyph(g, x, y, size, c, alpha)
+		"rescue": draw_capsule_glyph(g, x, y, size, c, alpha)
+		"minefield": draw_mine_glyph(g, x, y, size, c, alpha)
+		"ace": draw_crosshair_glyph(g, x, y, size, c, alpha)
+		"warlord": draw_boss_glyph(g, x, y, size, c, alpha)
+
+
+## Free sector: a small shield with a check mark.
+static func draw_free_glyph(g: PGraphics, x: float, y: float, size: float, color: int, alpha: float = 1.0) -> void:
+	var r := size / 2.0
+	draw_defend_glyph(g, x, y, size, color, alpha * 0.9)
+	g.line_style(1.4, color, alpha)
+	g.begin_path()
+	g.move_to(x - r * 0.35, y)
+	g.line_to(x - r * 0.05, y + r * 0.3)
+	g.line_to(x + r * 0.4, y - r * 0.3)
+	g.stroke_path()

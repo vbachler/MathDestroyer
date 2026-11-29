@@ -8,6 +8,7 @@ extends RefCounted
 ##   set_sector_names(name_of: Callable)  refresh_territory(save, now)  set_location(system_id)
 ##   system_index(id)  system_x(i) / system_y(i)  set_view(cx, cy, zoom)  mark_dirty()  set_hover(i)
 ##   hit_system(sx, sy)  update(time_ms, dt_ms)  ship_x / ship_y / ship_heading / ship_flight
+##   play_freed(sector_id) (v13: the red haze of a freed sector dissolves into blue)
 
 ## Screen margin around the whole galaxy at the opening zoom.
 const FIT_MARGIN := 40.0
@@ -24,6 +25,15 @@ const SECTOR_LABEL_ALPHA := 0.42
 const SYSTEM_LABEL_ALPHA := 0.7
 ## Re-run label collision when the zoom changed by more than this ratio.
 const RELAYOUT_ZOOM := 0.03
+## Liberation haze (v13): the Static's red over a held sector, calm blue over a free one.
+const FREE_BLUE := 0x7cc4ff
+const HELD_RED := 0xff2a2a
+const RED_ALPHA := 0.38
+const BLUE_ALPHA := 0.2
+## The freed animation: the red dissolves outward into blue over this long.
+const FREED_ANIM_MS := 1500.0
+## Same values as src/fx/assets.ts FACTION_COLOR.
+const FACTION_COLOR := {"raider": 0xff5a4f, "hive": 0xc8892a, "machine": 0x8fd6e8, "void": 0xa060e0}
 
 const VIEW_W := MapLayout.VIEW_W
 const VIEW_H := MapLayout.VIEW_H
@@ -39,6 +49,13 @@ var max_zoom := MAX_ZOOM
 var _sectors: Array
 var _systems: Array
 var _clouds: Array = []   # {img, baked, w, h}
+## Per sector: the red (held) and blue (free) haze over its cloud, and whether it is free.
+var _hazes: Array = []    # {red, blue, baked}
+var _free := PackedByteArray()
+## The running freed animation (sector index, start time; -1 = none).
+var _freed_index := -1
+var _freed_at := 0.0
+var _clock := 0.0
 var _glows: Array[PImage] = []
 var _cores: Array[PImage] = []
 var _marks: PGraphics
@@ -99,6 +116,16 @@ func _init(parent: Node) -> void:
 		var img := PImage.make(root, 0, 0, baked.key)
 		img.set_origin(0, 0)
 		_clouds.append({"img": img, "baked": baked, "w": img.texture.get_width(), "h": img.texture.get_height()})
+	_free.resize(_sectors.size())
+	for sector in _sectors:
+		var baked := SectorClouds.bake_sector_haze(sector)
+		var blue := PImage.make(root, 0, 0, baked.key)
+		blue.set_origin(0, 0)
+		blue.set_tint(FREE_BLUE).set_alpha(0)
+		var red := PImage.make(root, 0, 0, baked.key)
+		red.set_origin(0, 0)
+		red.set_tint(mix(HELD_RED, FACTION_COLOR[Enemies.faction_for_sector(sector.id)], 0.22)).set_alpha(0)
+		_hazes.append({"red": red, "blue": blue, "baked": baked})
 
 	_sys_x.resize(n)
 	_sys_y.resize(n)
@@ -167,6 +194,14 @@ func _init(parent: Node) -> void:
 		_ship.scale = Vector2(_ship_scale, _ship_scale)
 
 
+## `a` mixed toward `b` by k (0..1), per channel.
+static func mix(a: int, b: int, k: float) -> int:
+	var out := 0
+	for sh in [16, 8, 0]:
+		out |= Js.round(((a >> sh) & 255) * (1 - k) + ((b >> sh) & 255) * k) << sh
+	return out
+
+
 ## Sets the sector names (call again after a language change) and places them off the stars.
 func set_sector_names(name_of: Callable) -> void:
 	for i in _sectors.size():
@@ -195,6 +230,25 @@ func refresh_territory(save: Dictionary, now: float) -> void:
 		var m := Galaxy.sector_mastery(_sectors[i].id, save)
 		_clouds[i].img.set_alpha(0.42 + 0.58 * m)
 		_l_base[i] = SECTOR_LABEL_ALPHA + 0.35 * m
+		_free[i] = 1 if Story.is_sector_free(_sectors[i].id, {"bosses_defeated": save.get("bosses_defeated", [])}) else 0
+
+
+## Plays the freed animation on a sector: its red haze dissolves outward into blue, a ring expands.
+func play_freed(sector_id: String) -> void:
+	_freed_index = -1
+	for i in _sectors.size():
+		if _sectors[i].id == sector_id:
+			_freed_index = i
+			break
+	_freed_at = _clock
+	_dirty = true
+
+
+## Progress of the freed animation on sector i: 0 = still held, 1 = done (1 for every other sector).
+func _freed_k(i: int) -> float:
+	if i != _freed_index:
+		return 1.0
+	return MapLayout.clamp_f((_clock - _freed_at) / FREED_ANIM_MS, 0, 1)
 
 
 ## The player's system: its ship marker and label priority.
@@ -245,8 +299,12 @@ func hit_system(sx: float, sy: float) -> int:
 
 
 func update(time: float, dt_ms: float) -> void:
+	_clock += dt_ms
 	if not root.visible:
 		return
+	if _freed_index >= 0:
+		_dirty = true
+	_shimmer(time)
 	if _dirty:
 		_dirty = false
 		_layout()
@@ -260,7 +318,8 @@ func update(time: float, dt_ms: float) -> void:
 func _layout() -> void:
 	var v := view
 	var z: float = v.zoom
-	for c in _clouds:
+	for i in _clouds.size():
+		var c: Dictionary = _clouds[i]
 		var x := MapLayout.world_to_screen_x(v, c.baked.x0)
 		var y := MapLayout.world_to_screen_y(v, c.baked.y0)
 		var s: float = c.baked.cell * z
@@ -269,6 +328,19 @@ func _layout() -> void:
 		if visible:
 			c.img.position = Vector2(x, y)
 			c.img.scale = Vector2(s, s)
+		# The haze on the same grid; while a sector is being freed its red grows outward from the centre.
+		var h: Dictionary = _hazes[i]
+		var k := _freed_k(i)
+		var grow := 1 + 0.35 * (k if _free[i] else 0.0)
+		var sector: Dictionary = _sectors[i]
+		var cx := MapLayout.world_to_screen_x(v, sector.x)
+		var cy := MapLayout.world_to_screen_y(v, sector.y)
+		h.red.visible = visible
+		h.red.position = Vector2(cx + (x - cx) * grow, cy + (y - cy) * grow)
+		h.red.scale = Vector2(s * grow, s * grow)
+		h.blue.visible = visible
+		h.blue.position = Vector2(x, y)
+		h.blue.scale = Vector2(s, s)
 	_star_scale = MapLayout.clamp_f(sqrt(z / fit.zoom), 1, 2.4)
 	var glow_scale := (13 * _star_scale) / 128.0
 	var core_scale := (4 * _star_scale) / 128.0
@@ -359,6 +431,18 @@ func _place_labels(dt_ms: float) -> void:
 			t.set_alpha(1.0 if hovered else _l_alpha[i])
 
 
+## Held sectors' red haze flickers like static; free sectors breathe slowly in blue.
+func _shimmer(time: float) -> void:
+	for i in _hazes.size():
+		var h: Dictionary = _hazes[i]
+		if not h.red.visible and not h.blue.visible:
+			continue
+		var k := _freed_k(i) if _free[i] else 0.0
+		var flicker := 0.82 + 0.1 * sin(time / 230.0 + i * 1.7) + 0.08 * sin(time / 61.0 + i * 3.1)
+		h.red.set_alpha(RED_ALPHA * flicker * (1 - k) * (1 - k))
+		h.blue.set_alpha(BLUE_ALPHA * (0.85 + 0.15 * sin(time / 1900.0 + i)) * k)
+
+
 func _place_ship(time: float) -> void:
 	var v := view
 	var park := 1.0 - ship_flight
@@ -386,6 +470,27 @@ func _draw_marks(time: float) -> void:
 		if _attack[i]:
 			g.line_style(1, UiTheme.DANGER, 0.8 * (1 - pulse))
 			g.stroke_circle(x, y, 5 * s + 3 + 12 * pulse)
+	# Free sectors: a small shield beside the name; a sector being freed gets two expanding rings.
+	for i in _sectors.size():
+		var label := _labels[i]
+		if not _free[i] or not label.visible or _sectors[i].skill == "typing":
+			continue
+		var k := _freed_k(i)
+		MapGlyphs.draw_free_glyph(g, label.position.x - label.width / 2 - 10, label.position.y, 11, FREE_BLUE, minf(1, label.get_alpha() * 2) * k)
+	if _freed_index >= 0:
+		var k := _freed_k(_freed_index)
+		var sector: Dictionary = _sectors[_freed_index]
+		var x := MapLayout.world_to_screen_x(view, sector.x)
+		var y := MapLayout.world_to_screen_y(view, sector.y)
+		var r: float = sector.radius * view.zoom
+		for lag in [0.0, 0.25]:
+			var q := MapLayout.clamp_f((k - lag) / (1 - lag), 0, 1)
+			if q <= 0 or q >= 1:
+				continue
+			g.line_style(2, mix(HELD_RED, FREE_BLUE, q), 0.9 * (1 - q))
+			g.stroke_circle(x, y, r * (0.2 + 1.1 * q))
+		if k >= 1 and _clock - _freed_at > FREED_ANIM_MS + 500:
+			_freed_index = -1
 	# The player's system: a faint amber ring.
 	var cx := _scr_x[_current]
 	var cy := _scr_y[_current]

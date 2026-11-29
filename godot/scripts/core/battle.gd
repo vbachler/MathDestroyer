@@ -3,19 +3,34 @@ class_name Battle
 ## battle_sim.gd (class_name BattleSim).
 ##
 ## Shapes (Dictionaries, snake_case):
-##   Enemy  {id, fact, lane, x, y, speed, spawned_at, armed, charge}
+##   Enemy  {id, fact, lane, x, y, role ("ship" | "mine" | "ace"), speed, spawned_at, fact_at, armed, charge,
+##           cls, faction, hp, max_hp, size}
 ##   Dome   {hp, max_hp}
-##   BattlePhase "spawning" | "waveCleared" | "explaining" | "boarding" | "won" | "lost"
+##   BattlePhase "spawning" | "waveCleared" | "explaining" | "contact" | "bossIntro" | "boarding" | "won" | "lost"
+##   BossTarget {id, kind ("generator" | "core"), index, x, y, fact, fact_at, hp, max_hp}
+##   BossState  {def: BossDef, phase ("intro" | "shields" | "core" | "dead"), generators: Array[BossTarget],
+##               core: BossTarget or null, enraged, charging, charge, barrage_timer_ms}
+##   Freighter {x, y, hp, max_hp, leaving}     Pod {id, fact, fact_at, spawned_at, x, y, vx}
+##   RescueState {total, saved, lost, needed}  AceState {name, hp, max_hp, appearances, down}
 ##   BoardingResult {repelled: bool, records: Array[AnswerRecord], kills: int}
 ##   AnswerRecord {fact_id, outcome, response_ms}   (fact_id holds the problem's stat_id)
-##   BattleConfig {planet_id, total_waves, stats, planets, modules, now, seed, speed_scale, density?}
+##   BattleConfig {planet_id, total_waves, stats, planets, modules, now, seed, speed_scale, density?,
+##                 contacts? (Array of "faction:class"; omitted = no contact cards), mission? (MissionType)}
 ##   BattleState  {phase, time_ms, wave, total_waves, enemies, domes, input, score, streak, best_streak,
 ##                 kills, wrong_answers, owned_upgrades, missed, explaining, auto_turret_cooldown_ms,
-##                 shield_charges, hull, hull_max, boardings}
+##                 shield_charges, hull, hull_max, boardings, contact ({key, enemy} or null), boss (BossState
+##                 or null), mission, freighter (or null), pods, rescue (or null), ace (or null)}
 ##   BattleEvent {type: ...} with the TS event names and snake_case fields:
-##     spawn {enemy} | kill {enemy, fast, by_turret, points} | wrong {typed} |
+##     spawn {enemy, launched_by} | kill {enemy, fast, by_turret, points} |
+##     armorHit {enemy, hp_left, points, by_turret} | contactStart {enemy, key} | contactEnd | wrong {typed} |
 ##     impact {enemy, dome_index, destroyed} | shieldBlock {enemy, dome_index} | repair {dome_index} |
-##     waveCleared {wave} | explainStart {fact} | explainEnd | shipHit {enemy, hull} | breach | won | lost
+##     waveCleared {wave} | explainStart {fact} | explainEnd | shipHit {enemy, hull} | breach |
+##     bossIntro {boss} | bossIntroEnd | generatorHit {target, hp_left, points} | generatorDown {target, points} |
+##     bossCore {target} | bossHit {target, hp_left, points} | bossEnrage | bossCharge | bossBarrage {hull} |
+##     bossDefeated {boss, points} | freighterHit {enemy, hp} | freighterRepair {hp} | convoyLeaving {points} |
+##     podSpawn {pod} | podRescued {pod, points, saved} | podLost {pod, lost} | mineBlast {enemy, hull} |
+##     aceArrive {enemy, appearance} | aceHit {enemy, hp_left, points} | aceDown {enemy, points} |
+##     aceEscape {enemy} | won | lost
 
 # ---- Field geometry (logical pixels) ----
 ## Waves of a campaign mission (callers pass it as BattleConfig.total_waves).
@@ -84,3 +99,24 @@ static func armed_chance(w: int) -> float:
 ## Time an armed enemy needs from charge 0 to firing.
 static func charge_ms(speed_scale: float = 1.0) -> float:
 	return CHARGE_MS / speed_scale
+
+
+# ---- Bosses (v11) ----
+## Sim y of the boss and its targets (the lowest-target rule treats them as this y).
+const BOSS_Y := 130
+## Centre x of the boss.
+const BOSS_X := 640   # FIELD_WIDTH / 2
+## Widest spread of the generators across the hull, and the largest gap between two.
+const GENERATOR_SPREAD := 440
+const GENERATOR_GAP := 150
+
+
+## Generator x positions across the boss.
+static func generator_xs(n: int) -> Array:
+	if n <= 1:
+		return [BOSS_X]
+	var gap := minf(GENERATOR_GAP, float(GENERATOR_SPREAD) / (n - 1))
+	var out: Array = []
+	for i in n:
+		out.append(BOSS_X + (i - (n - 1) / 2.0) * gap)
+	return out

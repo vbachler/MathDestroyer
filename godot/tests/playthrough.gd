@@ -1,6 +1,10 @@
 extends SceneTree
 ## Scripted play-through of one mission (not part of run_tests: it plays ~3 minutes of game time).
 ##   $GODOT --headless --path godot --fixed-fps 60 -s res://tests/playthrough.gd [-- --planet=add-10.1]
+##   ... -- --mission=convoy|rescue|minefield|ace|defend   (the first planet with that mission type)
+##   ... -- --boss=add-10                                   (the warlord planet of that sector, all 3 waves)
+## Mission and boss runs answer the lowest target (enemies, pods, boss generators / core), close the
+## NEW CONTACT cards, wait through the rift arrival and check that the mission's own objects showed up.
 ## Starts Battle on a fresh in-memory save (the real save file is not touched) and plays it through
 ## the same input path as the keyboard (key events pushed into the root viewport): answers the
 ## lowest enemy, now and then a wrong answer, lets one enemy reach the stations (explanation), picks
@@ -36,6 +40,9 @@ var _breach_forced := false
 var _results_seen_at := -1
 var _planet := "add-10.1"
 var _quit_at := 0
+## "" (the classic scripted run), a mission type, or "boss".
+var _mode := ""
+var _contact_frames := 0
 
 
 func _init() -> void:
@@ -45,6 +52,16 @@ func _init() -> void:
 			_planet = arg.substr(9)
 		elif arg.begins_with("--quit-at="):
 			_quit_at = arg.substr(10).to_int()
+		elif arg.begins_with("--mission="):
+			_mode = arg.substr(10)
+			for p in Content.planets():
+				if Missions.mission_for(p.id) == _mode:
+					_planet = p.id
+					break
+		elif arg.begins_with("--boss="):
+			_mode = "boss"
+			_planet = str(Bosses.boss_planet_of_sector(arg.substr(7)))
+	print("[playthrough] planet %s, mission %s" % [_planet, Missions.mission_for(_planet)])
 	_start.call_deferred()
 
 
@@ -104,11 +121,20 @@ func _tick() -> void:
 		_note("results")
 		_results_seen_at = _frame
 	if _results_seen_at >= 0:
+		if _frame == _results_seen_at + 1:
+			var rd: Dictionary = current.data
+			if rd.get("mission_line") != null:
+				_note("results mission line")
+			if rd.get("boss") != null:
+				_note("results boss")
+			if rd.get("freed_sector") != null:
+				_note("results sector freed")
 		if _frame == _results_seen_at + 120:
 			_key(KEY_ENTER)
 		elif _frame > _results_seen_at + 180:
 			var now_name: String = app.current_scene.scene_name if app.current_scene != null else ""
-			_done(now_name == "star_map", "after Enter the scene is '%s'" % now_name)
+			# The map may open a story cutscene first (v12).
+			_done(now_name == "star_map" or now_name == "cutscene", "after Enter the scene is '%s'" % now_name)
 		return
 	if battle == null or battle.sim == null:
 		return
@@ -120,6 +146,8 @@ func _tick() -> void:
 		_note("enemy reached a station")
 	if s.phase == "explaining":
 		_note("explanation card")
+	if _mode != "":
+		_watch_mission(battle, s)
 	_cooldown -= 1
 	if _cooldown > 0:
 		return
@@ -131,6 +159,9 @@ func _tick() -> void:
 	if boarding != null:
 		_note("boarding")
 		_play_boarding(boarding)
+		return
+	if _mode != "":
+		_play_mission(battle, s)
 		return
 	if s.phase != "spawning" or s.enemies.is_empty() or not battle._accepts_input():
 		return
@@ -156,6 +187,66 @@ func _tick() -> void:
 	_cooldown = 45
 
 
+## Notes what the mission put on screen (mission and boss runs).
+func _watch_mission(battle: Node, s: Dictionary) -> void:
+	if battle._contact_card != null:
+		_note("contact card")
+	if s.phase == "bossIntro":
+		_note("boss intro")
+		if battle._arrival != null and battle._arrival.barrel_amount() != 1.0:
+			_note("rift distortion")
+	if s.boss != null:
+		if s.boss.phase == "shields":
+			_note("boss generators")
+		if s.boss.phase == "core":
+			_note("boss core")
+		if s.boss.enraged:
+			_note("boss enraged")
+		if s.boss.phase == "dead":
+			_note("boss defeated")
+	if s.freighter != null and battle._freighter != null:
+		_note("freighter on screen")
+		if s.freighter.leaving:
+			_note("convoy leaving")
+	if s.rescue != null and s.rescue.saved > 0:
+		_note("pod rescued")
+	for e in s.enemies:
+		if e.role == "mine":
+			_note("mine on screen")
+		elif e.role == "ace":
+			_note("ace on screen")
+			if e.hp < e.max_hp:
+				_note("ace hit")
+		elif e.max_hp > 1 and e.hp < e.max_hp:
+			_note("armour hit")
+
+
+## Mission and boss runs: close contact cards, answer the lowest target of any kind.
+func _play_mission(battle: Node, s: Dictionary) -> void:
+	if battle._contact_card != null:
+		_contact_frames += 1
+		if _contact_frames > 50:
+			_key(KEY_SPACE, " ".unicode_at(0))
+			_contact_frames = 0
+			_cooldown = 10
+		return
+	if s.phase != "spawning" or not battle._accepts_input():
+		return
+	var lowest = null
+	for t in s.enemies + s.pods + battle.sim.boss_targets():
+		if lowest == null or t.y > lowest.y:
+			lowest = t
+	if lowest == null:
+		return
+	_answers += 1
+	if _answers % 9 == 0:
+		_note("wrong answer")
+		_type(lowest.fact.answer + 1)
+	else:
+		_type(lowest.fact.answer)
+	_cooldown = 30
+
+
 func _play_boarding(boarding: Node) -> void:
 	var st: Dictionary = boarding.sim.state
 	if st.phase != "fighting" or st.crawlers.is_empty():
@@ -176,6 +267,20 @@ func _done(ok: bool, why: String) -> void:
 	process_frame.disconnect(_tick)
 	var need := ["ship hit", "breach forced", "boarding", "crawler bite", "upgrade overlay (wave 1 cleared)",
 		"enemy reached a station", "explanation card", "wrong answer", "results"]
+	match _mode:
+		"boss":
+			need = ["contact card", "boss intro", "rift distortion", "boss generators", "boss core", "boss defeated",
+				"results", "results boss", "results sector freed"]
+		"convoy":
+			need = ["freighter on screen", "convoy leaving", "results", "results mission line"]
+		"rescue":
+			need = ["pod rescued", "results", "results mission line"]
+		"minefield":
+			need = ["mine on screen", "results", "results mission line"]
+		"ace":
+			need = ["ace on screen", "ace hit", "results", "results mission line"]
+		"defend":
+			need = ["results", "results mission line"]
 	var missing: Array = []
 	for n in need:
 		if not _seen.has(n):

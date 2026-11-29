@@ -1,5 +1,5 @@
 extends Node
-## Autoload "Sfx": the game's sound, port of src/audio/Sfx.ts (+ Ambience.ts, Tension.ts, Hangar.ts).
+## Autoload "Sfx": the game's sound, port of src/audio/Sfx.ts (+ Ambience.ts, Tension.ts, Hangar.ts, BossMusic.ts).
 ##
 ## The TS game synthesises everything with WebAudio. tools/render-audio.mjs renders that same synth
 ## offline (full graph: dry + hull reverb + limiter) into res://assets/audio; this node plays the
@@ -9,9 +9,10 @@ extends Node
 ##   a voice counts until its last synth source ends (manifest voice_sec), not to the end of its tail,
 ## - buses "SFX" (effects volume) and "Music" (ambience volume, polled from a getter like the TS),
 ##   created at runtime if missing, and a hard limiter on Master (the TS DynamicsCompressor),
-## - ambience beds (menu / map / battle) with a 3.5 s fade-in, 2.5 s cross-fade, their distant events
-##   (battle every 8-20 s, map every 18-35 s), the battle tension layer (smoothed level, cross-fade
-##   between loops rendered at fixed levels) and the boarding hangar layer with its events.
+## - ambience beds (menu / map / battle / boss) with a 3.5 s fade-in, 2.5 s cross-fade, their distant
+##   events (battle every 8-20 s, map every 18-35 s), the battle tension layer (smoothed level, cross-fade
+##   between loops rendered at fixed levels), the boss music layer (drums/bass/alarm/pads loop plus the
+##   enrage hi-hat loop, faded in by set_tension(1)) and the boarding hangar layer with its events.
 ## Every public method is a safe no-op when the manifest or a file is missing.
 ##
 ## Effects are rendered at sfx volume RENDER.sfx_volume (0.8, the default setting): the SFX bus gain
@@ -62,6 +63,14 @@ const WEIGHT_TAU := 0.08
 
 const MIN_DB := -80.0
 
+## Warlord arrival (v14, TS RIFT_GAP_SEC / RIFT_EMERGE_LEAD): the rift sound falls silent this long
+## before the emerge, and rift_emerge()'s rush leads its boom by RIFT_EMERGE_LEAD (call it that early).
+const RIFT_GAP_SEC := 0.15
+const RIFT_EMERGE_LEAD := 0.15
+## BossMusic: its output fades in over this long (after 0.05 s); hi-hat (enrage) level time constant.
+const BOSS_MUSIC_FADE_IN := 1.5
+const BOSS_HAT_TAU := 0.3
+
 
 ## A linear gain ramp (the TS linearRampToValueAtTime on a bed / hangar / tension gain).
 class Ramp extends RefCounted:
@@ -88,11 +97,12 @@ class Ramp extends RefCounted:
 		dur = seconds
 
 
-## One counted voice (TS Voice): active until `ends`.
+## One counted voice (TS Voice): active until `ends`; `index` = the variant played.
 class Voice extends RefCounted:
 	var ends := 0.0
 	var player: AudioStreamPlayer = null
 	var serial := 0
+	var index := -1
 
 
 ## Battle tension layer: one looping player per rendered level, cross-faded around the smoothed level.
@@ -106,6 +116,18 @@ class TensionLayer extends RefCounted:
 	var out := Ramp.new(1.0)
 
 
+## Boss fight music (TS BossMusic, the boss bed's adaptive layer): the pattern loop and the enrage
+## hi-hat loop (same length, started together); hats fade to 1 while the target is >= 0.5.
+class BossLayer extends RefCounted:
+	var music: AudioStreamPlayer = null
+	var hats: AudioStreamPlayer = null
+	var music_base := 1.0
+	var hats_base := 1.0
+	var target := 0.0
+	var hat := 0.0
+	var out := Ramp.new()
+
+
 ## A looping background bed (TS Ambience Bed).
 class Bed extends RefCounted:
 	var kind := ""
@@ -113,6 +135,7 @@ class Bed extends RefCounted:
 	var base := 1.0
 	var gain := Ramp.new()
 	var tension: TensionLayer = null
+	var boss: BossLayer = null
 	var next_event := INF
 	var dead_at := INF
 
@@ -152,6 +175,7 @@ var _voices: Array[Voice] = []
 var _serial := 0
 var _last_laser := -1.0
 var _ftl_voice: Voice = null
+var _rift_voice: Voice = null
 
 var _wanted_ambience := ""
 var _tension := 0.0
@@ -211,7 +235,7 @@ func set_music_volume(v: float) -> void:
 # ================================================================== ambience
 
 
-## Starts (or cross-fades to) a looping background bed: "menu", "map" or "battle".
+## Starts (or cross-fades to) a looping background bed: "menu", "map", "battle" or "boss".
 func start_ambience(kind: String) -> void:
 	_wanted_ambience = kind
 	_apply_ambience()
@@ -225,11 +249,15 @@ func stop_ambience(fade_sec: float = 1.5) -> void:
 		_bed = null
 
 
-## Battle dread level 0..1 (lowest enemy's approach); smoothed inside. No-op outside the battle bed.
+## Battle dread level 0..1 (lowest enemy's approach); smoothed inside. In the boss bed: 1 = enraged
+## (hi-hat layer, from 0.5 up). No-op in the other beds.
 func set_tension(level: float) -> void:
 	_tension = level
+	var lv := clampf(level, 0.0, 1.0) if is_finite(level) else 0.0
 	if _bed != null and _bed.tension != null:
-		_bed.tension.target = clampf(level, 0.0, 1.0) if is_finite(level) else 0.0
+		_bed.tension.target = lv
+	if _bed != null and _bed.boss != null:
+		_bed.boss.target = lv
 
 
 ## Boarding hangar ambience layered over the current bed on the music bus.
@@ -375,6 +403,107 @@ func turret_shot() -> void:
 	_one_shot("turret_shot")
 
 
+# ---------------------------------------------------------------- mission types (v13)
+
+## Rescue tractor beam (rendered at the game's 0.75 s; other durations play that render).
+func tractor_beam(duration_sec: float = 0.8) -> void:
+	_one_shot("tractor_beam", 1.0, clampf(duration_sec, 0.3, 3.0))
+
+
+## Mine proximity beep, higher and louder with `level` 0..1 (rendered at 0 / 0.25 / 0.5 / 0.75 / 1:
+## the nearest is played, its level corrected like the TS envelope peak 0.035 + 0.05 level).
+func proximity_beep(level: float = 0.5) -> void:
+	var k := clampf(level, 0.0, 1.0)
+	var bucket := _nearest_param("proximity_beep", k)
+	_one_shot("proximity_beep", (0.035 + 0.05 * k) / (0.035 + 0.05 * bucket), bucket)
+
+
+## Convoy horn: two deep notes (convoy start and departure).
+func convoy_horn() -> void:
+	_one_shot("convoy_horn")
+
+
+## The ace warps in (`out` false) or out.
+func warp(out: bool = false) -> void:
+	_one_shot("warp_out" if out else "warp_in")
+
+
+## Sector freed (star map): a rising chime over a warm pad.
+func freed_chime() -> void:
+	_one_shot("freed_chime")
+
+
+# ---------------------------------------------------------------- bosses (v11) and the rift (v14)
+
+## Boss barrage charging for `duration_sec` (2.5 / speed scale; every value the game can produce is
+## rendered, the nearest plays).
+func boss_charge(duration_sec: float) -> void:
+	_one_shot("boss_charge", 1.0, clampf(duration_sec, 0.3, 6.0))
+
+
+## The boss blows up (about 3 s).
+func boss_explosion() -> void:
+	_one_shot("boss_explosion")
+
+
+## A rift tearing open; the warlord emerges at `duration_sec` (7.5 for warlords, 9.2 for the final
+## boss: rendered at those two). The sound builds the whole time and falls silent RIFT_GAP_SEC +
+## RIFT_EMERGE_LEAD before the emerge; call rift_emerge() RIFT_EMERGE_LEAD before it, rift_stop() to cut.
+## The lightning crackles are baked into each rendered variant: returns that variant's strike times
+## (seconds from now) so the visuals strike in sync. Pass `crackles` (an earlier return value) to play
+## the variant with those strikes. Without audio the strikes are drawn like BossArrival's.
+func rift_open(duration_sec: float, crackles: Variant = null) -> Array:
+	_release(_rift_voice, 0.05)
+	_rift_voice = null
+	var dur := clampf(duration_sec, 1.5, 12.0)
+	var index := -1
+	if _sounds.has("rift_open") and crackles is Array:
+		var e: Dictionary = _sounds.rift_open
+		for i in e.strikes.size():
+			if _same_times(e.strikes[i], crackles):
+				index = i
+				break
+	_rift_voice = _one_shot("rift_open", 1.0, dur, index)
+	if _rift_voice != null and _rift_voice.index < _sounds.rift_open.strikes.size():
+		return (_sounds.rift_open.strikes[_rift_voice.index] as Array).duplicate()
+	if crackles is Array:
+		return (crackles as Array).duplicate()
+	return rift_strikes(dur)
+
+
+## Lightning strike times of a rift that emerges at `emerge_sec` (BossArrival's formula: from 1.4 s,
+## gaps of 0.8-1.5 s shrinking toward the emerge, none in the last 0.5 s).
+static func rift_strikes(emerge_sec: float) -> Array:
+	var out: Array = []
+	var s := 1.4
+	while s < emerge_sec - 0.5:
+		out.append(s)
+		s += randf_range(0.8, 1.5) * (1.0 - 0.6 * (s / emerge_sec))
+	return out
+
+
+## The warlord tears out of the rift: the boom lands RIFT_EMERGE_LEAD s after the call (about 4 s).
+func rift_emerge() -> void:
+	_release(_rift_voice, 0.02)
+	_rift_voice = null
+	_one_shot("rift_emerge")
+
+
+## Cuts a running rift_open (the scene was left mid-arrival).
+func rift_stop() -> void:
+	_release(_rift_voice, 0.15)
+	_rift_voice = null
+
+
+static func _same_times(a: Array, b: Array) -> bool:
+	if a.size() != b.size():
+		return false
+	for i in a.size():
+		if absf(float(a[i]) - float(b[i])) > 0.001:
+			return false
+	return true
+
+
 func bite() -> void:
 	_one_shot("bite")
 
@@ -388,8 +517,8 @@ func _now() -> float:
 
 ## Opens a counted voice and plays a variant of `name` on the SFX bus, or returns null (no audio,
 ## muted, or too many voices). `gain` scales the level linearly; `param` picks the nearest rendered
-## parameter (duration or level).
-func _one_shot(name: String, gain: float = 1.0, param: Variant = null) -> Voice:
+## parameter (duration or level); `force` >= 0 plays that variant.
+func _one_shot(name: String, gain: float = 1.0, param: Variant = null, force: int = -1) -> Voice:
 	if not _ok or _volume <= 0.0 or not _sounds.has(name):
 		return null
 	var e: Dictionary = _sounds[name]
@@ -398,12 +527,14 @@ func _one_shot(name: String, gain: float = 1.0, param: Variant = null) -> Voice:
 	var prio: int = e.priority
 	if _voices.size() >= HARD_MAX or (_voices.size() >= MAX_VOICES and prio < PRIO_WEAPON):
 		return null
-	var i := _pick(name, param)
+	var i := force if force >= 0 and force < e.streams.size() else _pick(name, param)
 	if i < 0:
 		return null
+	_last_pick[name] = i
 	var v := Voice.new()
 	_serial += 1
 	v.serial = _serial
+	v.index = i
 	v.ends = now + float(e.voice_sec[i])
 	v.player = _play(_sfx_players, e.streams[i], float(e.gain) * gain)
 	v.player.set_meta(&"voice", v.serial)
@@ -598,6 +729,8 @@ func _start_bed(kind: String) -> void:
 	b.player = _loop_player(_loops[name].stream, 0.0)
 	if kind == "battle":
 		b.tension = _new_tension()
+	elif kind == "boss":
+		b.boss = _new_boss_layer(now)
 	if BED_EVENTS.has(kind):
 		var r: Vector2 = BED_EVENTS[kind]
 		b.next_event = now + randf_range(r.x * 0.7, r.y)
@@ -610,6 +743,8 @@ func _retire_bed(b: Bed, fade: float) -> void:
 	b.gain.go(now, 0.0, fade)
 	if b.tension != null:
 		b.tension.out.go(now, 0.0, fade)
+	if b.boss != null:
+		b.boss.out.go(now, 0.0, fade)
 	b.dead_at = now + fade + 0.05
 	_retired.append(b)
 
@@ -665,6 +800,30 @@ func _update_tension(t: TensionLayer, bed_gain: float, now: float, dt: float) ->
 			p.volume_db = _db(g)
 		elif p.playing:
 			p.stop()
+
+
+## The boss music layer: both loops start now (in sync), the output fades in like BossMusic's.
+func _new_boss_layer(now: float) -> BossLayer:
+	var l := BossLayer.new()
+	if not _loops.has("boss_music"):
+		return l
+	l.music_base = _loops.boss_music.gain
+	l.out = Ramp.new(0.0)
+	l.out.go(now + 0.05, 1.0, BOSS_MUSIC_FADE_IN)
+	l.music = _loop_player(_loops.boss_music.stream, 0.0)
+	if _loops.has("boss_hats"):
+		l.hats_base = _loops.boss_hats.gain
+		l.hats = _loop_player(_loops.boss_hats.stream, 0.0)
+	return l
+
+
+func _update_boss(l: BossLayer, bed_gain: float, now: float, dt: float) -> void:
+	l.hat += ((1.0 if l.target >= 0.5 else 0.0) - l.hat) * (1.0 - exp(-dt / BOSS_HAT_TAU))
+	var out := l.out.value(now) * bed_gain
+	if l.music != null:
+		l.music.volume_db = _db(l.music_base * out)
+	if l.hats != null:
+		l.hats.volume_db = _db(l.hats_base * l.hat * out)
 
 
 func _start_hangar_layer() -> void:
@@ -781,6 +940,8 @@ func _update_bed(b: Bed, now: float, dt: float) -> void:
 	b.player.volume_db = _db(b.base * g)
 	if b.tension != null:
 		_update_tension(b.tension, g, now, dt)
+	if b.boss != null:
+		_update_boss(b.boss, g, now, dt)
 
 
 func _update_hangar(h: HangarLayer, now: float) -> void:
@@ -794,6 +955,10 @@ func _free_layer(o: RefCounted) -> void:
 		if b.tension != null:
 			for p in b.tension.players:
 				p.queue_free()
+		if b.boss != null:
+			for p in [b.boss.music, b.boss.hats]:
+				if p != null:
+					p.queue_free()
 	elif o is HangarLayer:
 		var h := o as HangarLayer
 		h.player.queue_free()
@@ -823,6 +988,7 @@ func _load_manifest() -> void:
 		var streams: Array[AudioStream] = []
 		var params: Array = []
 		var voice: Array = []
+		var strikes: Array = []
 		var files: Array = e.get("files", [])
 		for i in files.size():
 			var s := _load_stream(files[i])
@@ -832,9 +998,11 @@ func _load_manifest() -> void:
 			voice.append(float(e.voice_sec[i]))
 			if e.get("params") is Array:
 				params.append(e.params[i])
+			if e.get("strikes") is Array:
+				strikes.append(e.strikes[i])
 		var prio: Variant = e.get("priority")
 		_sounds[name] = {
-			"streams": streams, "params": params, "voice_sec": voice, "gain": float(e.get("gain", 1.0)),
+			"streams": streams, "params": params, "voice_sec": voice, "strikes": strikes, "gain": float(e.get("gain", 1.0)),
 			"priority": PRIO_NORMAL if prio == null else int(prio),
 		}
 	var loops: Dictionary = data.get("loops", {})

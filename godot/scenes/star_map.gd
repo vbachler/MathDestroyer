@@ -3,6 +3,9 @@ extends GameScene
 ## galaxy view (sector clouds, star systems, the ship; drag, wheel, pinch, +/-) and the system view
 ## (sun, planets on orbits) where calls arrive one by one and open the call card; GO jumps to the
 ## mission (App.goto("ftl", {planet_id})). Opens straight in the system view of save.location.
+## v12/v13: a due story cutscene (the ending, or the chapter of the location's skill) plays first;
+## the HUD shows "Freed x / 25" and the objective; after a win (data {after_win} / TS afterWin) a radio
+## drip plays, after a warlord win (data {freed: sector id}) the sector-freed moment.
 
 ## Jump across the map, ms.
 const TRAVEL_MS := 1500.0
@@ -45,6 +48,13 @@ var _bg_y := 0.0
 var _toggle: GlyphButton
 var _system_name: PText
 var _sector_name: PText
+var _objective: PText
+## "Freed 3 / 25" with its shield glyph (v13).
+var _freed_text: PText
+var _freed_glyph: PGraphics
+var _radio: RadioLine = null
+## True while create() handed over to a story cutscene (the scene is not built).
+var _redirecting := false
 var _edge: PGraphics
 var _edge_zones: Array[Node2D] = []
 var _edge_calls: Array = []
@@ -79,7 +89,14 @@ func _now() -> float:
 	return float(Time.get_ticks_msec())
 
 
+const CutsceneScript := preload("res://scenes/cutscene.gd")
+
+
 func create(_data: Dictionary) -> void:
+	# v12: a due story cutscene (the ending, or the chapter of the location's skill) plays first.
+	_redirecting = _start_story_if_due()
+	if _redirecting:
+		return
 	mode = "system"
 	_create_background()
 	galaxy = GalaxyView.new(self)
@@ -118,10 +135,104 @@ func create(_data: Dictionary) -> void:
 	# Dev hook (not in the TS): --data='{"galaxy": true}' opens the galaxy view for screenshots.
 	if _data.get("galaxy", false):
 		_enter_galaxy()
+	# Dev hook (screenshots): --data='{"open_planet": "<id>"}' opens that planet's call card at once.
+	if _data.get("open_planet", "") != "":
+		_call_clock = INF
+		var opened: String = _data.open_planet
+		PTween.delayed_call(self, 400, func(): _open_card(Story.call_for(opened, App.save, App.now_ms())))
+	_radio = RadioLine.new(self, VIEW_W / 2.0 - 116, 14, UiTheme.DEPTH.overlay)
+	# A freed sector (v13) plays its liberation first; the radio drip waits for the next win then.
+	var freed = _data.get("freed")
+	if freed != null and str(freed) != "":
+		PTween.delayed_call(self, 900, func(): _play_freed(str(freed)))
+	elif _data.get("after_win", _data.get("afterWin", false)):
+		PTween.delayed_call(self, 1300, func(): _play_drip())
+
+
+## Starts the due story cutscene (back to the star map afterwards); false when none is due.
+func _start_story_if_due() -> bool:
+	var cs = Story.next_cutscene(App.save)
+	if cs == null:
+		return false
+	App.goto("cutscene", CutsceneScript.cutscene_data(cs, {"scene": "star_map"}))
+	return true
+
+
+## Radio drip after a win (v12): the next unseen line of the location's skill, once.
+func _play_drip() -> void:
+	var sector = Content.sector_by_id(App.save.location.sector_id)
+	var drip = Story.pending_drip(App.save, sector.skill) if sector != null else null
+	if drip == null or _radio == null or mode == "leaving":
+		return
+	App.save = Story.mark_story_seen(App.save, [drip.seen])
+	App.persist()
+	var sender := Story.line_sender(drip.key)
+	var line := App.t(drip.key)
+	_radio.say({
+		"sender": App.t("story.senderShort.%s" % sender),
+		"line": line,
+		"portrait": null if sender == "nula" else Assets.portrait_for(sender),
+		"color": 0xff3a3a if sender == "nula" else UiTheme.PRIMARY,
+		"voice_urls": Assets.voice_url_for(drip.key, App.i18n.locale),
+		"volume": App.save.settings.sfx_volume,
+		"show_ms": maxf(4500, 70 * line.length()),
+		"on_show": func(): Sfx.radio_chirp(),
+	})
+
+
+## Sector freed (v13): out to the galaxy, the camera settles on the sector, its red haze dissolves
+## outward into blue with a rising chime, the freed counter pulses, then the sector's radio line.
+func _play_freed(sector_id: String) -> void:
+	var sector = Content.sector_by_id(sector_id)
+	if sector == null or mode != "system" or _radio == null:
+		return
+	_enter_galaxy(false)
+	var g := galaxy
+	mode = "busy"
+	var zoom := MapLayout.clamp_f(minf(VIEW_W, VIEW_H) / (sector.radius * 3.2), g.fit.zoom, g.max_zoom)
+	_animate_camera(sector.x, sector.y, zoom, 900, func():
+		mode = "galaxy"
+		g.play_freed(sector_id)
+		Sfx.freed_chime()
+		_freed_text.scale = Vector2(1.35, 1.35)
+		PTween.add(_freed_text, {"scale": 1.0}, 600, "Back.easeOut", {"delay": GalaxyView.FREED_ANIM_MS * 0.6})
+		PTween.delayed_call(self, GalaxyView.FREED_ANIM_MS + 300, func(): _say_freed(sector.id)))
+
+
+func _say_freed(sector_id: String) -> void:
+	if _radio == null or mode == "leaving":
+		return
+	var faction := Enemies.faction_for_sector(sector_id)
+	var sender: String = Story.FREED_SENDERS[faction]
+	var key := Story.freed_key(faction)
+	var line := App.t(key)
+	_radio.say({
+		"sender": App.t("story.senderShort.%s" % sender),
+		"line": line,
+		"portrait": Assets.portrait_for(sender),
+		"color": UiTheme.PRIMARY,
+		"voice_urls": Assets.voice_url_for(key, App.i18n.locale),
+		"volume": App.save.settings.sfx_volume,
+		"show_ms": maxf(4500, 70 * line.length()),
+		"on_show": func(): Sfx.radio_chirp(),
+	})
+
+
+## Objective text under the sector name (Story.objective_for decides it).
+static func objective_text(o: Variant) -> String:
+	if o == null:
+		return ""
+	var params: Dictionary = o.params.duplicate()
+	for k in o.key_params.keys():
+		params[k] = App.t(o.key_params[k])
+	return App.t("meta.objective.label", {"goal": App.t(o.key, params)})
 
 
 func shutdown() -> void:
 	_set_hover_cursor(false)
+	if _radio != null and is_instance_valid(_radio):
+		_radio.clear()
+	_radio = null
 	if card != null and is_instance_valid(card):
 		card.silence()
 	if _warp != null:
@@ -131,6 +242,8 @@ func shutdown() -> void:
 
 
 func update(delta_ms: float) -> void:
+	if _redirecting:
+		return
 	var time := _now()
 	var dt := minf(delta_ms, 100)
 	_update_inertia(dt)
@@ -184,6 +297,10 @@ func _enter_system(system: Dictionary, settle: bool) -> void:
 	_sector_name.set_text(App.t(sector.name_key).to_upper() if sector != null else "")
 	_sector_name.visible = true
 	_sector_name.set_color(MapPalette.css_color(MapPalette.sector_colors(sector.hue).label) if sector != null else UiTheme.css(UiTheme.TEXT_DIM))
+	_objective.set_text(objective_text(Story.objective_for(App.save)))
+	_objective.visible = true
+	_freed_text.visible = true
+	_freed_glyph.visible = true
 
 	var root := system_view.root
 	root.visible = true
@@ -227,6 +344,7 @@ func _enter_galaxy(zoom_out: bool = true) -> void:
 	_toggle.set_glyph(MapGlyphs.draw_system_glyph)
 	_system_name.visible = false
 	_sector_name.visible = false
+	_objective.visible = false
 	if zoom_out:
 		_animate_camera(g.fit.cx, g.fit.cy, g.fit.zoom, ZOOM_OUT_MS)
 
@@ -331,15 +449,6 @@ func _deliver_call() -> void:
 	var call = MapLayout.pick_call(calls, _pending, ids)
 	if call == null:
 		return
-	# The first call heard in a skill carries its intro, even when it is not the sector's first call.
-	var sector = Content.sector_of_planet(call.planet_id)
-	var skill = sector.skill if sector != null else null
-	var intro_pending := false
-	for p in _pending:
-		if MapLayout.is_intro_call(p):
-			intro_pending = true
-	if skill != null and not App.save.story.seen.has(skill) and not MapLayout.is_intro_call(call) and not intro_pending:
-		call = Story.call_for(call.planet_id, App.save, now)
 	_pending.append(call)
 	system_view.set_calls(_pending)
 	if call.kind == "defend":
@@ -368,18 +477,25 @@ func _open_card(call: Dictionary) -> void:
 		_last_chatter = now_ms
 		Sfx.alien_chatter(null, 0.4)
 	_anchor_clock = ANCHOR_CHECK_MS
+	# A boss planet's call carries the boss line; every card shows the planet's mission (v13).
+	var boss = Bosses.boss_for(planet.id)
+	var boss_line := boss != null
+	var type := Missions.mission_for(planet.id)
+	var message_key: String = "battle.boss.%s.call" % boss.faction if boss_line else call.story_key
+	var sender: String = "tarrow" if boss_line else call.sender
 	card.open({
 		"kind": call.kind,
-		"portrait": Assets.portrait_for(call.sender),
-		"sender": App.t("story.sender.%s" % call.sender),
-		"message": App.t(call.story_key, call.params),
+		"portrait": Assets.portrait_for(sender),
+		"sender": App.t("story.senderShort.%s" % sender),
+		"message": App.t(message_key) if boss_line else App.t(call.story_key, call.params),
+		"mission": {"type": type, "name": App.t("mission.%s.name" % type), "goal": App.t("mission.%s.goal" % type)},
 		"planet_texture": Assets.planet_image_for(planet.id),
 		"planet_name": planet.name,
 		"mastery": m,
 		"mastery_text": UiFormat.percent_text(App.i18n, m),
 		"mastery_color": UiTheme.BAND_COLORS[Mastery.mastery_band(m)],
 		"go_label": App.t("meta.starmap.go"),
-		"voice_urls": Assets.voice_url_for(call.story_key, App.i18n.locale),
+		"voice_urls": Assets.voice_url_for(message_key, App.i18n.locale),
 		"volume": App.save.settings.sfx_volume,
 	}, MapLayout.CARD_ANCHORS[MapLayout.anchor_card(x, y, r)])
 
@@ -399,18 +515,13 @@ func _keep_card_clear() -> void:
 		card.slide_to(MapLayout.CARD_ANCHORS[MapLayout.anchor_card(_probe.x, _probe.y, _probe.r)])
 
 
-## GO: marks a skill intro as seen, jumps to another system of the sector if needed, then the FTL jump.
+## GO: jumps to another system of the sector if needed, then the FTL jump.
 func _go(call: Dictionary) -> void:
 	if mode != "system":
 		return
 	var planet = Content.planet_by_id(call.planet_id)
 	if planet == null:
 		return
-	if MapLayout.is_intro_call(call):
-		var sector = Content.sector_of_planet(planet.id)
-		if sector != null:
-			App.save = Story.mark_seen(App.save, sector.skill)
-			App.persist()
 	_close_card()
 	if planet.system_id == App.save.location.system_id:
 		_launch(planet.id)
@@ -637,7 +748,12 @@ func _on_system_clicked(index: int) -> void:
 	if target.id == App.save.location.system_id:
 		_return_to_system()
 		return
-	_travel_to(index, func(): _enter_system(target, true))
+	_travel_to(index, func():
+		# Arriving in a sector of a new skill plays its chapter first.
+		if _start_story_if_due():
+			mode = "leaving"
+			return
+		_enter_system(target, true))
 
 
 func _handle_key(ev: InputEventKey) -> void:
@@ -731,6 +847,22 @@ func _create_hud() -> void:
 	}))
 	_sector_name.set_origin(0, 0.5).set_alpha(0.8)
 	_sector_name.z_index = UiTheme.DEPTH.hud
+	# Liberation (v13): the freed counter with its shield, then the objective.
+	_freed_glyph = PGraphics.new()
+	_freed_glyph.z_index = UiTheme.DEPTH.hud
+	add_child(_freed_glyph)
+	MapGlyphs.draw_free_glyph(_freed_glyph, UiTheme.SPACING.l + 6, HUD_Y + 68, 12, GalaxyView.FREE_BLUE, 1)
+	_freed_text = PText.make(self, UiTheme.SPACING.l + 18, HUD_Y + 68,
+		App.t("meta.liberation.freed", {"freed": Story.freed_count(App.save), "total": Story.free_total()}).to_upper(), TextStyles.caps({
+			"font_size": UiTheme.SIZES.label, "color": MapPalette.css_color(GalaxyView.FREE_BLUE), "letter_spacing": UiTheme.LETTER_SPACING.caps,
+		}))
+	_freed_text.set_origin(0, 0.5)
+	_freed_text.z_index = UiTheme.DEPTH.hud
+	_objective = PText.make(self, UiTheme.SPACING.l, HUD_Y + 88, "", TextStyles.caps({
+		"font_size": UiTheme.SIZES.label, "color": UiTheme.css(UiTheme.PRIMARY), "letter_spacing": UiTheme.LETTER_SPACING.caps,
+	}))
+	_objective.set_origin(0, 0.5)
+	_objective.z_index = UiTheme.DEPTH.hud
 
 	var step := GLYPH_BTN + 8
 	var right := VIEW_W - UiTheme.SPACING.l - GLYPH_BTN / 2

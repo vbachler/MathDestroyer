@@ -4,7 +4,12 @@ extends Node2D
 ## scaled by depth, and its problem on a compact dark tag beside it, joined by a hairline. The node
 ## origin is the ship centre. The tag keeps its size (numerals SIZES.problem) while the ship grows;
 ## the scene picks the tag side (set_tag_side) with BattleLayout.layout_tags().
-## EnemyShip.new(parent, x, y, problem, texture, size). Threat level: 0 far, 1 approaching, 2 about to hit.
+## EnemyShip.new(parent, x, y, problem, texture, size, opts). `texture` is a key or an EnemyLook
+## {texture, tint} (Assets.enemy_look_for). opts (TS EnemyShipOptions): tint (hull tint, null = none),
+## glow (engine glow and shield-flash colour, default DANGER), hp, max_hp (pips under the tag),
+## tag_color (tag frame while not critical, default PRIMARY), spin (hull radians per second: mines),
+## core_glow (the glow sits on the centre and blinks: a mine's core).
+## Threat level: 0 far, 1 approaching, 2 about to hit.
 
 const TAG_PAD_X := 9.0
 const TAG_PAD_Y := 3.0
@@ -12,6 +17,11 @@ const TAG_PAD_Y := 3.0
 const AIM_FROM_CHARGE := 0.75
 ## Nose of the hull below the centre, as a fraction of the ship size (the nose points down).
 const NOSE := 0.42
+## hp pips under the tag (multi-hp enemies).
+const PIP_W := 7.0
+const PIP_H := 3.0
+const PIP_GAP := 3.0
+const PIP_DY := 4.0
 
 ## Visible hull width as a fraction of the 256 px frame (measured from the alpha of each image).
 const HULL_WIDTH := {
@@ -31,25 +41,41 @@ var _charge = null
 var _hairline: PGraphics
 var _plate: PGraphics
 var _text: PText
+var _pips: PGraphics
 var _hull_frac: float
 var _size := 0.0
 var _side := ""
 var _threat := -1
 var _glow_phase := randf() * PI * 2.0
+var _glow_color: int
+var _tag_color: int
+var _spin: float
+var _core_glow: bool
+var _hp: int
+var _max_hp: int
 
 
-## `texture` is Assets.enemy_image_for(enemy.id); a missing image falls back to the procedural hull.
-func _init(parent: Node, x: float, y: float, problem: String, texture: String, size: float) -> void:
+func _init(parent: Node, x: float, y: float, problem: String, texture: Variant, size: float, opts: Dictionary = {}) -> void:
 	position = Vector2(x, y)
-	var key := texture if Assets.has_image(texture) else Tex.ENEMY
+	var look: Dictionary = texture if texture is Dictionary else {"texture": str(texture), "tint": null}
+	var key: String = look.texture if Assets.has_image(look.texture) else Tex.ENEMY
 	_hull_frac = HULL_WIDTH.get(key, 0.9)
+	_glow_color = opts.get("glow", UiTheme.DANGER)
+	_tag_color = opts.get("tag_color", UiTheme.PRIMARY)
+	_spin = float(opts.get("spin", 0.0))
+	_core_glow = opts.get("core_glow", false) == true
+	_max_hp = maxi(1, int(opts.get("max_hp", 1)))
+	_hp = mini(_max_hp, maxi(0, int(opts.get("hp", _max_hp))))
 
 	_aim = PGraphics.new()
 	_aim.visible = false
 	_engine = PImage.make(null, 0, 0, Tex.GLOW)
-	_engine.set_tint(UiTheme.DANGER)
+	_engine.set_tint(_glow_color)
 	_engine.material = ParticleBurst.add_material()
 	_hull = PImage.make(null, 0, 0, key)
+	var tint = opts.tint if opts.get("tint") != null else look.get("tint")
+	if tint != null:
+		_hull.set_tint(int(tint))
 	_nose_glow = PImage.make(null, 0, 0, Tex.GLOW)
 	_nose_glow.set_tint(UiTheme.DANGER)
 	_nose_glow.material = ParticleBurst.add_material()
@@ -61,8 +87,11 @@ func _init(parent: Node, x: float, y: float, problem: String, texture: String, s
 	tag_height = ceilf(_text.height) + TAG_PAD_Y * 2
 	_hairline = PGraphics.new()
 	_plate = PGraphics.new()
+	_pips = PGraphics.new()
 
-	for c in [_aim, _engine, _hull, _nose_glow, _hairline, _plate, _text]:
+	# A mine's core lights blink over the hull (additive), not behind it.
+	var order: Array = [_aim, _hull, _engine] if _core_glow else [_aim, _engine, _hull]
+	for c in order + [_nose_glow, _hairline, _plate, _text, _pips]:
 		add_child(c)
 	set_ship_size(size)
 	set_tag_side("right")
@@ -91,9 +120,13 @@ func set_ship_size(size: float) -> EnemyShip:
 		return self
 	_size = size
 	_hull.scale = Vector2.ONE * (size / _hull.texture.get_width())
-	# Engines are at the top of the hull (the nose points down).
-	_engine.position = Vector2(0, -size * 0.42)
-	_engine.scale = Vector2((size * 0.9) / 128.0, (size * 0.55) / 128.0)
+	# Engines are at the top of the hull (the nose points down); a mine glows from its core.
+	if _core_glow:
+		_engine.position = Vector2.ZERO
+		_engine.scale = Vector2.ONE * ((size * 1.1) / 128.0)
+	else:
+		_engine.position = Vector2(0, -size * 0.42)
+		_engine.scale = Vector2((size * 0.9) / 128.0, (size * 0.55) / 128.0)
 	if _side != "":
 		_layout_tag(_side, true)
 	return self
@@ -148,10 +181,74 @@ func set_charge(charge: Variant, target: Variant) -> EnemyShip:
 	return self
 
 
+## hp left (multi-hp enemies show it as pips under the tag).
+func set_hp(hp: int) -> EnemyShip:
+	var v := mini(_max_hp, maxi(0, hp))
+	if v == _hp:
+		return self
+	_hp = v
+	_draw_tag()
+	return self
+
+
+## Armour hit: a ring in the glow colour flashes round the hull.
+func shield_flash() -> EnemyShip:
+	var r := maxf(ship_half_width, _size * 0.42) + 6
+	var glow := PImage.make(null, 0, 0, Tex.GLOW)
+	glow.set_tint(_glow_color)
+	glow.material = ParticleBurst.add_material()
+	glow.scale = Vector2.ONE * ((r * 2.4) / 128.0)
+	glow.set_alpha(0.75)
+	var ring := PGraphics.new()
+	ring.line_style(2, _glow_color, 1)
+	ring.stroke_circle(0, 0, r)
+	ring.line_style(1, UiTheme.WHITE, 0.7)
+	ring.stroke_circle(0, 0, r - 3)
+	var at := _nose_glow.get_index() + 1
+	add_child(glow)
+	move_child(glow, at)
+	add_child(ring)
+	move_child(ring, at + 1)
+	PTween.add(glow, {"alpha": 0.0}, 380, "Quad.easeOut", {"on_complete": glow.queue_free})
+	PTween.add(ring, {"scale": 1.18, "alpha": 0.0}, 420, "Cubic.easeOut", {"on_complete": ring.queue_free})
+	return self
+
+
+## Hides the problem tag (a rescued pod being pulled in).
+func hide_tag() -> EnemyShip:
+	for part in [_hairline, _plate, _text, _pips]:
+		part.visible = false
+	return self
+
+
+## Swaps the tag to the next problem with a quick vertical flip.
+func swap_problem(problem: String) -> EnemyShip:
+	PTween.kill_tweens_of(_text)
+	PTween.add(_text, {"scale_y": 0.0}, 90, "Quad.easeIn", {"on_complete": _swap_text.bind(problem)})
+	return self
+
+
+func _swap_text(problem: String) -> void:
+	if is_queued_for_deletion():
+		return
+	_text.set_text(problem)
+	tag_width = ceilf(_text.width) + TAG_PAD_X * 2
+	if _side != "":
+		_layout_tag(_side, true)
+	PTween.add(_text, {"scale_y": 1.0}, 120, "Quad.easeOut")
+
+
 ## Engine glow shimmer; call every frame.
 func tick(dt_ms: float) -> void:
 	_glow_phase += dt_ms * 0.012
-	_engine.set_alpha(0.32 + 0.1 * sin(_glow_phase) + 0.05 * sin(_glow_phase * 2.7))
+	if _spin != 0:
+		_hull.rotation += (_spin * dt_ms) / 1000.0
+	if _core_glow:
+		# A mine's core blinks red, faster as it closes in (threat).
+		var rate := 3.2 if _threat == 2 else (1.8 if _threat == 1 else 1.0)
+		_engine.set_alpha(0.7 if sin(_glow_phase * rate) > 0.2 else 0.1)
+	else:
+		_engine.set_alpha(0.32 + 0.1 * sin(_glow_phase) + 0.05 * sin(_glow_phase * 2.7))
 	if _charge != null:
 		# A hot white core flickers in once the shot is close.
 		var c: float = _charge
@@ -192,7 +289,7 @@ func _draw_tag() -> void:
 	var near := dir * (ship_half_width + BattleLayout.TAG_GAP)
 	var left := near if dir > 0 else near - w
 	var critical := _threat == 2
-	var frame := UiTheme.DANGER if critical else UiTheme.PRIMARY
+	var frame := UiTheme.DANGER if critical else _tag_color
 
 	var p := _plate
 	p.clear()
@@ -216,3 +313,22 @@ func _draw_tag() -> void:
 		var mx := (from + near) / 2.0
 		g.fill_style(frame, 1)
 		g.fill_triangle(mx - 4, -3, mx + 4, -3, mx, 3)
+
+	var pg := _pips
+	pg.clear()
+	if _max_hp <= 1:
+		return
+	# hp pips centred under the tag: filled = hp left, outlined = armour already broken.
+	var total := _max_hp * PIP_W + (_max_hp - 1) * PIP_GAP
+	var x0 := left + (w - total) / 2.0
+	var y0 := h / 2.0 + PIP_DY
+	pg.fill_style(UiTheme.PLATE, 0.85)
+	pg.fill_rect(x0 - 2, y0 - 2, total + 4, PIP_H + 4)
+	for i in _max_hp:
+		var x := x0 + i * (PIP_W + PIP_GAP)
+		if i < _hp:
+			pg.fill_style(_glow_color, 1)
+			pg.fill_rect(x, y0, PIP_W, PIP_H)
+		else:
+			pg.line_style(1, _glow_color, 0.6)
+			pg.stroke_rect(x + 0.5, y0 + 0.5, PIP_W - 1, PIP_H - 1)

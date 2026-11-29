@@ -10,7 +10,8 @@
 // Output (godot/assets/audio/):
 //   sfx/<name>_<n>.ogg        one-shots, 48 kHz stereo, trailing silence trimmed (reverb tail kept).
 //                             Ogg Vorbis q6 by default: as 16-bit WAV (--wav) the set is ~100 MB.
-//   ambience/<name>.ogg       seamless loops (beds, hangar drone, tension levels), Ogg Vorbis
+//   ambience/<name>.ogg       seamless loops (beds, hangar drone, tension levels, boss music + its
+//                             enrage hi-hats), Ogg Vorbis
 //   manifest.json             name -> files, gain, priority, bus, voice_sec, params
 // See godot/PORT.md "Audio (as built)".
 
@@ -60,6 +61,7 @@ const { Sfx } = await src('Sfx.ts');
 const { Voice } = await src('dsp.ts');
 const { HangarBed } = await src('Hangar.ts');
 const { Tension } = await src('Tension.ts');
+const { BossMusic } = await src('BossMusic.ts');
 
 // Voice length (until its last source stops: what the TS counts as an active voice).
 let rec = null;
@@ -121,6 +123,12 @@ function hangarEvents(sfx, ctx) {
 
 // ------------------------------------------------------------------ what to render
 
+/** BossMusic BPM (src/audio/BossMusic.ts, not exported). */
+const BOSS_BPM = 132;
+/** Every boss charge duration the game can ask for (see boss_charge below). */
+const BOSS_CHARGE_SEC = [...new Set([0.5, 0.75, 1, 1.25].flatMap((gs) => [0, 2, 3, 4]
+  .map((tier) => Math.round((2.5 / (gs * (1 + 0.08 * tier))) * 1000) / 1000)))].sort((a, b) => a - b);
+
 const Ui = 0;
 const Normal = 1;
 const Weapon = 2;
@@ -178,7 +186,33 @@ const ONE_SHOTS = [
   { name: 'hangar_thud', bus: 'Music', n: 5, sec: 6, call: (s, _p, c) => hangarEvents(s, c).thud() },
   { name: 'hangar_drip', bus: 'Music', n: 6, sec: 5, call: (s, _p, c) => hangarEvents(s, c).drip() },
   { name: 'hangar_far_screech', bus: 'Music', n: 4, sec: 7, call: (s, _p, c) => hangarEvents(s, c).farScreech() },
+
+  // ---- v10-v14: mission types, bosses, warlord arrival.
+  // BattleScene: tractorBeam(TRACTOR_MS / 1000) = 0.75 s.
+  { name: 'tractor_beam', prio: Normal, n: 4, sec: 5, params: [0.75], call: (s, d) => s.tractorBeam(d) },
+  // BattleScene: proximityBeep(k), k 0..1 (pitch and level follow k); sfx.gd takes the nearest level.
+  { name: 'proximity_beep', prio: Ui, n: 1, sec: 2, params: [0, 0.25, 0.5, 0.75, 1], call: (s, k) => s.proximityBeep(k) },
+  { name: 'convoy_horn', prio: Normal, n: 3, sec: 7, call: (s) => s.convoyHorn() },
+  { name: 'warp_in', prio: Normal, n: 4, sec: 5, call: (s) => s.warp(false) },
+  { name: 'warp_out', prio: Normal, n: 4, sec: 5, call: (s) => s.warp(true) },
+  { name: 'freed_chime', prio: Normal, n: 3, sec: 9, call: (s) => s.freedChime() },
+  // BattleScene: bossCharge(bossChargeMs(speedScale) / 1000) = 2.5 / speedScale, speedScale = game speed
+  // (0.5 / 0.75 / 1 / 1.25) x tier factor of a boss planet (1 + 0.08 x tier: core 0, others 2..4).
+  { name: 'boss_charge', prio: Weapon, n: 1, sec: 9, params: BOSS_CHARGE_SEC, call: (s, d) => s.bossCharge(d) },
+  { name: 'boss_explosion', prio: Weapon, n: 3, sec: 9, call: (s) => s.bossExplosion() },
+  // BossArrival: riftOpen(emergeSec, strikes), emergeSec 7.5 (warlords) / 9.2 (final boss). Each variant
+  // has its own lightning strikes (BossArrival's formula), written to the manifest as `strikes`.
+  { name: 'rift_open', prio: Weapon, n: 3, sec: 14, params: [7.5, 9.2], strikes: true,
+    call: (s, d, _c, strikes) => s.riftOpen(d, strikes) },
+  { name: 'rift_emerge', prio: Weapon, n: 3, sec: 8, call: (s) => s.riftEmerge() },
 ];
+
+/** Lightning strikes of a rift arrival, seconds from its start (src/fx/BossArrival.ts constructor). */
+function riftStrikes(emergeSec) {
+  const out = [];
+  for (let s = 1.4; s < emergeSec - 0.5; s += rnd(0.8, 1.5) * (1 - 0.6 * (s / emergeSec))) out.push(round(s, 4));
+  return out;
+}
 
 /** Tension loops: one per level; sfx.gd crossfades the two around the smoothed level. */
 const TENSION_LEVELS = [0.1, 0.25, 0.4, 0.55, 0.7, 0.85, 1];
@@ -217,11 +251,14 @@ async function renderOneShots(manifest) {
     const entry = {
       bus: def.bus ?? 'SFX', priority: def.prio ?? null, gain: trim(def.name), scale: def.scale ?? null,
       files: [], params: def.params ? [] : null, voice_sec: [], length_sec: [], peak_db: [],
+      ...(def.strikes ? { strikes: [] } : {}),
     };
     let k = 0;
     for (const p of params) {
       for (let i = 0; i < def.n; i++) {
-        const r = await render(def.sec, (s, c) => def.call(s, p, c));
+        const strikes = def.strikes ? riftStrikes(p) : undefined;
+        const r = await render(def.sec, (s, c) => def.call(s, p, c, strikes));
+        if (strikes) entry.strikes.push(strikes);
         const ch = trimTail(r.ch, SR);
         const rel = `sfx/${def.name}_${k++}.${WAV ? 'wav' : 'ogg'}`;
         await writeFile(path.join(OUT, rel), WAV ? wav16(ch, SR) : await encodeOgg(ch, OGG_QUALITY_SFX));
@@ -297,7 +334,48 @@ async function renderTension(manifest, lv) {
   await writeLoop(manifest, name, makeLoop(r.ch, settle * SR, L, F), { level: lv, beats, bpm: round(60 / beat, 3) });
 }
 
+/**
+ * Boss fight music (BossMusic, the 'boss' bed's adaptive layer) as two loops of the same 8 bars
+ * (the whole pattern: 2-bar bass and alarm, 8-bar pad sweep): `boss_music` (drums, bass, alarm,
+ * pads; no hats) and `boss_hats` (only the enrage hi-hats at full level). sfx.gd starts them together
+ * and fades the hats in and out like BossMusic's hatGain. Notes are scheduled straight onto the clock
+ * (the TS tick() only does that ahead of time).
+ */
+async function renderBossMusic(manifest, name, hatsOnly) {
+  const step = 60 / BOSS_BPM / 4;
+  const steps = 16 * 8;
+  const first = 0.1;                       // BossMusic: t = currentTime + 0.05, first step at t + 0.05
+  const s0 = first + steps * step;         // one pattern to settle (fade-in, reverb)
+  const L = Math.round(steps * step * SR);
+  const F = Math.round(0.25 * SR);
+  const total = s0 + L / SR + 0.25 + 1;
+  const r = await render(total, (sfx, ctx) => {
+    const amb = music(sfx);
+    // In the game the layer feeds the boss bed's gain (1 once faded in) -> music bus.
+    const bm = new BossMusic(ctx, amb.music, amb.musicWet, amb.bus.buffers);
+    if (hatsOnly) {
+      bm.target = 1;
+      bm.hatGain.gain.value = 1;
+      for (const k of ['kick', 'tom', 'bass', 'alarm']) bm[k] = () => {};
+      for (const o of [bm.bassOsc, ...bm.padOscs]) o.disconnect();
+    }
+    const n = Math.ceil(total / step) + 2;
+    for (let i = 0; i < n; i++) bm.schedule(first + i * step, i);
+  });
+  await writeLoop(manifest, name, makeLoop(r.ch, Math.round(s0 * SR), L, F),
+    { layer: 'boss', bpm: BOSS_BPM, bars: 8 });
+}
+
 async function renderLoops(manifest) {
+  // The boss bed: the 'boss' drone without its BossMusic layer (rendered separately below).
+  if (want('bed_boss')) {
+    await renderBedLoop(manifest, 'bed_boss', 64.5, (s) => {
+      s.startAmbience('boss');
+      s.ambience.current.tension.stop(0.01);
+    });
+  }
+  if (want('boss_music')) await renderBossMusic(manifest, 'boss_music', false);
+  if (want('boss_hats')) await renderBossMusic(manifest, 'boss_hats', true);
   for (const kind of ['menu', 'map', 'battle']) {
     // ~64.5 s: two cycles of the 0.031 Hz filter LFO and ~three of the 0.047 Hz air swell.
     if (want(`bed_${kind}`)) await renderBedLoop(manifest, `bed_${kind}`, 64.5, (s) => s.startAmbience(kind));
@@ -332,7 +410,8 @@ let ceiling = -120;
 for (const e of Object.values(manifest.sounds)) ceiling = Math.max(ceiling, ...e.peak_db.map((p) => p + 20 * Math.log10(e.gain)));
 manifest.sample_rate = SR;
 manifest.render = { sfx_volume: SFX_VOL, music_volume: MUSIC_VOL, hangar_level: HANGAR_LEVEL };
-manifest.limiter_ceiling_db = round(ceiling, 2);
+// Never above -0.1 dBFS: a render may peak a little over full scale (boss_explosion), which would clip.
+manifest.limiter_ceiling_db = round(Math.min(ceiling, -0.1), 2);
 manifest.tension_levels = Object.values(manifest.loops).filter((l) => l.level !== undefined).map((l) => l.level).sort((a, b) => a - b);
 await writeFile(manifestPath, `${JSON.stringify(manifest, null, 1)}\n`);
 log(`done in ${((Date.now() - t0) / 1000).toFixed(1)} s; limiter ceiling ${manifest.limiter_ceiling_db} dBFS`);

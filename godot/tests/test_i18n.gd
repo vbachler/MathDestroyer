@@ -107,8 +107,11 @@ func _prefixed(name: String) -> void:
 	var f: Dictionary = _files()[name]
 	var both: Dictionary = f.hr.duplicate()
 	both.merge(f.en, true)
+	# story.json also holds the codex entries (codex.<id>.title/text, v12); battle.json the mission
+	# texts (mission.<type>.*, v13).
+	var prefixes: Array = ["story.", "codex."] if name == "story" else (["battle.", "mission."] if name == "battle" else [name + "."])
 	for k in both:
-		ok(k.begins_with(name + "."), k)
+		ok(prefixes.any(func(p): return k.begins_with(p)), k)
 		ok(both[k] is String, k)
 		if both[k] is String:
 			gt(both[k].strip_edges().length(), 0, k)

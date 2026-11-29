@@ -91,12 +91,11 @@ func test_messages_story_call_kind_1_to_3_by_stable_hash_sender_from_story_call_
 				has(str(d.get("story.call.%s.%d" % [kind, v], "")), "{planet}")
 
 
-func test_the_first_call_carries_the_skill_intro_until_the_skill_is_seen() -> void:
+func test_calls_never_carry_skill_intros_v12_the_chapter_cutscene_replaced_them() -> void:
 	var fresh := Save.default_save()
 	var calls := Story.sector_calls("mul-c", fresh, NOW, 3)
-	eq([calls[0].story_key, calls[0].sender, calls[0].kind], ["story.system.multiplication.text", "tarrow", "liberate"])
-	var seen := Story.mark_seen(fresh, "multiplication")
-	var key: String = Story.sector_calls("mul-c", seen, NOW, 3)[0].story_key
+	eq([calls[0].kind, calls[0].sender], ["liberate", Story.CALL_SENDER])
+	var key: String = calls[0].story_key
 	ok(RegEx.create_from_string("^story\\.call\\.liberate\\.[123]$").search(key) != null, key)
 	eq(Story.sector_calls("nope", fresh, NOW, 3), [])
 
@@ -115,13 +114,12 @@ func test_call_for_picks_the_kind_from_the_planet_state() -> void:
 	errors(func(): return Story.call_for("nowhere", save, NOW))
 
 
-func test_call_for_carries_the_skill_intro_while_the_skill_is_unseen() -> void:
+func test_call_for_carries_no_skill_intro_even_for_an_unseen_skill() -> void:
 	var P := _P()
 	var planets := Content.planets()
 	var core: String = planets[planets.size() - 1].id
-	var c: Dictionary = Story.call_for(core, Save.default_save(), NOW)
-	eq([c.story_key, c.sender], ["story.system.mixed.text", "tarrow"])
-	eq(Story.call_for(P[0], Save.default_save(), NOW).story_key, "story.system.subtraction.text")
+	ok(Story.call_for(core, Save.default_save(), NOW).story_key.begins_with("story.call."))
+	ok(Story.call_for(P[0], Save.default_save(), NOW).story_key.begins_with("story.call."))
 
 
 func test_every_call_key_exists_in_both_locales() -> void:

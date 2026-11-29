@@ -15,6 +15,8 @@ extends Node
 ## Screenshot hook (windowed only):  $GODOT --path godot -- --shot=<scene> --out=<png> [--steps=N] [--data=<json>]
 ## Boot runs as usual, then goes to <scene> (with <data>) instead of the menu, processes N frames
 ## (default 30) and saves the viewport to <png>, then quits. --shot=boot captures the boot screen.
+## --save=<json file> (dev): starts from that save (browser JSON shape) kept in memory only, so the
+## user's save file is neither read nor written.
 
 ## Registry: scene name -> script (Phaser scene keys in snake_case).
 const SCENES := {
@@ -29,6 +31,8 @@ const SCENES := {
 	"upgrade": "res://scenes/upgrade.gd",
 	"boarding": "res://scenes/boarding.gd",
 	"results": "res://scenes/results.gd",
+	"cutscene": "res://scenes/cutscene.gd",
+	"codex": "res://scenes/codex.gd",
 	# Dev-only gallery of textures and widgets (not in the TS game).
 	"dev_widgets": "res://scenes/dev_widgets.gd",
 }
@@ -49,6 +53,14 @@ var _shot_frames := -1
 
 func _init() -> void:
 	storage = _make_storage()
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--save="):
+			var mem := Save.MemoryStorage.new()
+			if FileAccess.file_exists(arg.substr(7)):
+				mem.set_item(Save.SAVE_KEY, FileAccess.get_file_as_string(arg.substr(7)))
+			else:
+				push_error("[App] --save file not found: %s" % arg.substr(7))
+			storage = mem
 	save = Save.load_save(storage)
 	i18n = I18n.new(I18n.load_dicts(), save.locale)
 

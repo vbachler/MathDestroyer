@@ -34,8 +34,8 @@ static func _core_files() -> Array:
 func test_has_every_core_module() -> void:
 	var files := _core_files().filter(func(f): return not EXTRA_ALLOWED.has(f))
 	eq(Js.sorted_strings(files), [
-		"battle.gd", "battle_sim.gd", "boarding.gd", "boarding_sim.gd", "content.gd", "economy.gd", "factgen.gd",
-		"facts.gd", "galaxy.gd", "i18n.gd", "layout.gd", "mastery.gd", "names.gd", "rng.gd", "save.gd",
+		"battle.gd", "battle_sim.gd", "boarding.gd", "boarding_sim.gd", "bosses.gd", "content.gd", "economy.gd", "enemies.gd", "factgen.gd",
+		"facts.gd", "galaxy.gd", "i18n.gd", "layout.gd", "mastery.gd", "missions.gd", "names.gd", "rng.gd", "save.gd",
 		"scheduler.gd", "story.gd", "types.gd", "upgrades.gd",
 	])
 

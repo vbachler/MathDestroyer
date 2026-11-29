@@ -3,11 +3,15 @@ extends GameScene
 ## two words, four numbers, the planet's level ring animating before -> after, missed facts as a
 ## compact grid of solved facts, one story line and two small buttons (retry, map). Enter or
 ## Space = map. Data (TS ResultsSceneData, snake_case): {planet_id, won, score, credits, missed,
-## accuracy, best_streak, mastery_before, mastery_after}.
+## accuracy, best_streak, mastery_before, mastery_after, boss ({faction, name_key} on a boss win: "BOSS
+## DEFEATED" with the boss image), mission, forced_mission (kept for Retry), mission_line ({key, params}),
+## freed_sector (sector id a won warlord mission freed: "SECTOR FREED")}. The map gets
+## {after_win, freed} (TS {afterWin, freed}).
 
 const CX := UiTheme.GAME_WIDTH / 2.0
 const H := UiTheme.GAME_HEIGHT
 const OUTCOME_Y := 118.0
+const MISSION_LINE_Y := 172.0
 const STATS_Y := 214.0
 const STAT_SPACING := 180.0
 const RING_Y := 352.0
@@ -23,6 +27,8 @@ const BUTTONS_Y := 640.0
 
 var _starfield: Starfield = null
 var _to_map_done := false
+var _won := false
+var _freed_id = null
 
 
 ## Planet level as "level / 5" for a mastery fraction.
@@ -48,7 +54,17 @@ func create(d: Dictionary) -> void:
 	add_child(dim)
 
 	var outcome := UiTheme.OK if won else UiTheme.DANGER
-	PText.make(self, CX, OUTCOME_Y, App.t("battle.results.victory" if won else "battle.results.defeat").to_upper(),
+	var boss = d.get("boss")
+	var boss_win: bool = won and boss != null
+	if boss_win:
+		_build_boss(boss)
+	var freed = Content.sector_by_id(str(d.freed_sector)) if won and d.get("freed_sector") != null else null
+	var headline := "battle.results.victory" if won else "battle.results.defeat"
+	if freed != null:
+		headline = "battle.results.freed"
+	elif boss_win:
+		headline = "battle.results.bossDefeated"
+	PText.make(self, CX, OUTCOME_Y, App.t(headline).to_upper(),
 		TextStyles.caps({"font_size": UiTheme.SIZES.title, "color": UiTheme.css(outcome),
 			"letter_spacing": UiTheme.LETTER_SPACING.wide})).set_origin(0.5)
 	var rule := PGraphics.new()
@@ -56,6 +72,7 @@ func create(d: Dictionary) -> void:
 	rule.line_style(UiTheme.LINE_WIDTH, outcome, 0.5)
 	rule.line_between(CX - 160, OUTCOME_Y + 30.5, CX + 160, OUTCOME_Y + 30.5)
 
+	_build_mission_line(d, App.t(freed.name_key) if freed != null else "")
 	_build_stats(d)
 	_build_mastery(d)
 	_build_missed(d.get("missed", []))
@@ -66,7 +83,10 @@ func create(d: Dictionary) -> void:
 	# Rajdhani has no italic face: the browser slants it (synthetic oblique, x skew 1/4); same here.
 	story.skew = atan(0.25)
 
-	var retry := func() -> void: App.goto("battle", {"planet_id": planet_id})
+	_freed_id = freed.id if freed != null else null
+	_won = won
+	var forced = d.get("forced_mission")
+	var retry := func() -> void: App.goto("battle", {"planet_id": planet_id, "mission": forced} if forced != null else {"planet_id": planet_id})
 	UiButton.new(self, CX - 92, BUTTONS_Y, App.t("battle.results.retry"), retry, {"width": 160, "height": 36, "variant": "ghost"})
 	UiButton.new(self, CX + 92, BUTTONS_Y, App.t("battle.results.starMap"), _to_map, {"width": 160, "height": 36})
 
@@ -88,7 +108,63 @@ func _to_map() -> void:
 	if _to_map_done:
 		return
 	_to_map_done = true
-	App.goto("star_map")
+	App.goto("star_map", {"after_win": _won, "freed": _freed_id})
+
+
+## The defeated boss above the headline: its image (or the tinted fallback hull) in its glow, and its name.
+func _build_boss(boss: Dictionary) -> void:
+	var color: int = Assets.BOSS_COLOR[boss.faction]
+	var look := Assets.boss_look_for(boss.faction)
+	var y := 52.0
+	var glow := PImage.make(self, CX, y, Tex.GLOW)
+	glow.set_tint(color)
+	glow.material = ParticleBurst.add_material()
+	glow.scale = Vector2(300 / 128.0, 110 / 128.0)
+	glow.set_alpha(0.35)
+	var key: String = look.texture if Assets.has_image(look.texture) else Tex.ENEMY
+	var img := PImage.make(self, CX, y, key)
+	# Own (wide) art 220 px wide; the fallback hull lying across, as a wreck.
+	if look.own:
+		img.scale = Vector2.ONE * (220.0 / img.texture.get_width())
+	else:
+		img.scale = Vector2.ONE * (100.0 / img.texture.get_width())
+		img.rotation = PI / 2 - 0.12
+	if look.tint != null:
+		img.set_tint(int(look.tint))
+	img.set_alpha(0.85)
+	PText.make(self, CX, OUTCOME_Y - 24, App.t(boss.name_key).to_upper(), TextStyles.caps({
+		"font_size": UiTheme.SIZES.small, "color": UiTheme.css(color), "letter_spacing": UiTheme.LETTER_SPACING.wide,
+	})).set_origin(0.5, 1)
+
+
+## One short line under the headline: the mission's icon and result, or the freed sector's name.
+func _build_mission_line(d: Dictionary, freed_name: String) -> void:
+	var type = d.get("mission")
+	var line = d.get("mission_line")
+	var text: String
+	var color: int
+	if freed_name != "":
+		text = freed_name
+		color = UiTheme.OK
+	elif type != null and line != null:
+		text = App.t(line.key, line.get("params", {}))
+		color = MapGlyphs.MISSION_COLOR.get(type, UiTheme.PRIMARY) if d.get("won", false) else UiTheme.DANGER
+	else:
+		return
+	var label := PText.make(self, CX + 13, MISSION_LINE_Y, text.to_upper(), TextStyles.caps({
+		"font_size": UiTheme.SIZES.body, "color": UiTheme.css(color), "letter_spacing": UiTheme.LETTER_SPACING.caps + 1}))
+	label.set_origin(0.5)
+	var g := PGraphics.new()
+	add_child(g)
+	var ix := label.position.x - label.width / 2.0 - 16
+	if freed_name != "":
+		MapGlyphs.draw_free_glyph(g, ix, MISSION_LINE_Y, 18, color, 1)
+	else:
+		MapGlyphs.draw_mission_glyph(g, str(type), ix, MISSION_LINE_Y, 18, color, 1)
+	label.set_alpha(0)
+	g.modulate.a = 0
+	PTween.add(label, {"alpha": 1.0}, 400, "Linear", {"delay": 250})
+	PTween.add(g, {"alpha": 1.0}, 400, "Linear", {"delay": 250})
 
 
 func _build_stats(d: Dictionary) -> void:

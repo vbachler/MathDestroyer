@@ -63,62 +63,144 @@ func test_scheduler_waves_match_ts() -> void:
 		eq(ids, fx[planet_id], "waves of %s" % planet_id)
 
 
-func test_scripted_battle_matches_ts() -> void:
-	var fx: Dictionary = fixture("battle")
-	var sim := BattleSim.new({
-		"planet_id": "add-10.1", "total_waves": 3, "stats": {}, "planets": {}, "modules": {"headStart": 2, "hull": 1},
-		"now": NOW, "seed": 7, "speed_scale": 1.08, "density": 1,
-	})
+# ---------------------------------------------------------------- scripted battles (battles.json)
+# Line-by-line port of summary(), scriptedRun() and finalState() in tools/godot-fixtures.gen.ts.txt.
+
+const _EVENT_KEYS := {
+	"points": "points", "hull": "hull", "hp_left": "hpLeft", "launched_by": "launchedBy", "key": "key",
+	"appearance": "appearance", "saved": "saved", "lost": "lost", "dome_index": "domeIndex", "destroyed": "destroyed",
+	"by_turret": "byTurret", "fast": "fast", "wave": "wave", "typed": "typed",
+}
+
+
+static func _summary(step: int, e: Dictionary) -> Dictionary:
+	var o := {"step": step, "type": e.type}
+	if e.get("enemy") != null:
+		var x: Dictionary = e.enemy
+		o.merge({"enemy": x.id, "fact": x.fact.id, "cls": x.cls, "role": x.role, "hp": x.hp, "y": x.y}, true)
+	if e.get("target") != null:
+		var t: Dictionary = e.target
+		o.merge({"target": t.id, "kind": t.kind, "fact": t.fact.id, "thp": t.hp}, true)
+	if e.get("pod") != null:
+		var p: Dictionary = e.pod
+		o.merge({"pod": p.id, "fact": p.fact.id, "x": p.x, "y": p.y}, true)
+	if e.get("boss") != null:
+		o["bossPhase"] = e.boss.phase
+	if e.type == "explainStart":
+		o["fact"] = e.fact.id
+	if e.type == "freighterHit" or e.type == "freighterRepair":
+		o["fhp"] = e.hp
+	for k in _EVENT_KEYS:
+		if e.has(k):
+			o[_EVENT_KEYS[k]] = e[k]
+	return o
+
+
+static func _scripted_run(sim: BattleSim, max_steps: int, answer_every: int) -> Array:
 	var log: Array = []
 	var i := 0
-	while i < 2500 and sim.state.phase != "won" and sim.state.phase != "lost":
-		var ev := sim.update(120 if i % 3 == 0 else 33)
-		for e in ev:
-			var entry := {"step": i, "type": e.type}
-			if e.has("enemy"):
-				entry["enemy"] = e.enemy.id
-				entry["fact"] = e.enemy.fact.id
-			log.append(entry)
+	while i < max_steps and sim.state.phase != "won" and sim.state.phase != "lost":
+		if sim.state.phase == "contact":
+			for e in sim.end_contact():
+				log.append(_summary(i, e))
+		if sim.state.phase == "bossIntro":
+			for e in sim.end_boss_intro():
+				log.append(_summary(i, e))
+		for e in sim.update(120 if i % 3 == 0 else 33):
+			log.append(_summary(i, e))
 		if sim.state.phase == "waveCleared":
 			var offers := sim.offers()
 			var ev2 := sim.pick_upgrade(offers[i % offers.size()].def.id) if offers.size() > 0 else sim.next_wave()
 			log.append({"step": i, "type": "picked", "ids": offers.map(func(o): return o.def.id), "n": ev2.size()})
 		if sim.state.phase == "boarding":
-			var facts := sim.boarding_facts()
+			var bf := sim.boarding_facts()
 			sim.resolve_boarding({"repelled": true, "records": [], "kills": 3})
-			log.append({"step": i, "type": "boarded", "facts": facts.map(func(f): return f.id)})
-		if i % 7 == 0 and sim.state.enemies.size() > 0:
-			var target: Dictionary = Js.sorted(sim.state.enemies, func(a, b): return b.y - a.y)[0]
-			for ch in Js.num_str(target.fact.answer):
+			log.append({"step": i, "type": "boarded", "facts": bf.map(func(f): return f.id)})
+		if sim.state.phase != "spawning":
+			i += 1
+			continue
+		var targets := Js.sorted(sim.state.enemies + sim.boss_targets() + sim.state.pods,
+			func(a, b): return (b.y - a.y) if b.y != a.y else (a.id - b.id))
+		var step := i
+		if i % answer_every == 0 and targets.size() > 0:
+			var answer = targets[0].fact.answer
+			for ch in Js.num_str(answer):
 				if ch == "-":
 					sim.toggle_sign()
 				else:
 					sim.type_digit(int(ch))
-			if target.fact.answer < 0 and not sim.state.input.begins_with("-"):
+			if answer < 0 and not sim.state.input.begins_with("-"):
 				sim.toggle_sign()
-			var ev3 := sim.submit()
-			log.append({"step": i, "type": "submit", "events": ev3.map(func(e): return e.type)})
+			log.append({"step": i, "type": "submit", "events": sim.submit().map(func(e): return _summary(step, e))})
 		elif i % 23 == 0:
 			sim.type_digit(9)
 			sim.type_digit(9)
 			sim.type_digit(9)
-			log.append({"step": i, "type": "submitWrong", "events": sim.submit().map(func(e): return e.type)})
+			log.append({"step": i, "type": "submitWrong", "events": sim.submit().map(func(e): return _summary(step, e))})
 		i += 1
+	return log
+
+
+static func _final_state(sim: BattleSim) -> Dictionary:
+	var st := sim.state
+	var b = st.boss
+	var f = st.freighter
+	var r = st.rescue
+	var a = st.ace
+	return {
+		"phase": st.phase, "timeMs": st.time_ms, "wave": st.wave, "score": st.score, "streak": st.streak,
+		"bestStreak": st.best_streak, "kills": st.kills, "wrongAnswers": st.wrong_answers, "ownedUpgrades": st.owned_upgrades,
+		"hull": st.hull, "boardings": st.boardings, "domes": st.domes.map(func(d): return {"hp": d.hp, "maxHp": d.max_hp}),
+		"missed": st.missed.map(func(x): return x.id), "accuracy": sim.accuracy(), "mission": st.mission,
+		"remaining": sim.remaining_to_spawn(),
+		"enemies": st.enemies.map(func(e): return {"id": e.id, "y": e.y, "hp": e.hp, "charge": e.charge, "cls": e.cls}),
+		"boss": null if b == null else {
+			"phase": b.phase, "enraged": b.enraged, "charging": b.charging, "charge": b.charge,
+			"barrageTimerMs": b.barrage_timer_ms, "generators": b.generators.map(func(g): return g.hp),
+			"core": b.core.hp if b.core != null else null,
+			"def": {"id": b.def.id, "faction": b.def.faction, "tier": b.def.tier, "nameKey": b.def.name_key,
+				"generators": b.def.generators, "chain": b.def.chain, "coreHp": b.def.core_hp, "enrage": b.def.enrage,
+				"barrageMs": b.def.barrage_ms},
+		},
+		"freighter": null if f == null else {"x": f.x, "y": f.y, "hp": f.hp, "maxHp": f.max_hp, "leaving": f.leaving},
+		"rescue": null if r == null else {"total": r.total, "saved": r.saved, "lost": r.lost, "needed": r.needed},
+		"ace": null if a == null else {"name": a.name, "hp": a.hp, "maxHp": a.max_hp, "appearances": a.appearances, "down": a.down},
+		"pods": st.pods.map(func(p): return {"id": p.id, "x": p.x, "y": p.y}),
+	}
+
+
+## Replays one battles.json scenario and compares log, records and final state with the TS run.
+func _check_scenario(name: String, fx: Dictionary) -> void:
+	var c: Dictionary = fx.cfg
+	var cfg := {
+		"planet_id": c.planetId, "total_waves": 3, "stats": {}, "planets": {}, "modules": c.modules, "now": NOW,
+		"seed": c.seed, "speed_scale": c.speedScale,
+	}
+	if c.has("density"):
+		cfg["density"] = c.density
+	if c.has("contacts"):
+		cfg["contacts"] = c.contacts
+	if c.has("mission"):
+		cfg["mission"] = c.mission
+	var sim := BattleSim.new(cfg)
+	var log := _scripted_run(sim, fx.maxSteps, fx.answerEvery)
 	var ref_log: Array = fx.log
-	eq(log.size(), ref_log.size(), "log length")
+	eq(log.size(), ref_log.size(), "%s: log length" % name)
 	for k in mini(log.size(), ref_log.size()):
-		if not eqf(log[k], ref_log[k], "log entry %d" % k):
+		if not eqf(log[k], ref_log[k], "%s: log entry %d" % [name, k]):
 			break
 	var records: Array = sim.records.map(func(r): return {"factId": r.fact_id, "outcome": r.outcome, "responseMs": r.response_ms})
-	eqf(records, fx.records, "records")
-	var st := sim.state
-	var f: Dictionary = fx.final
-	eqf([st.phase, st.time_ms, st.wave, st.score, st.streak, st.best_streak, st.kills, st.wrong_answers, st.hull, st.boardings],
-		[f.phase, f.timeMs, f.wave, f.score, f.streak, f.bestStreak, f.kills, f.wrongAnswers, f.hull, f.boardings], "final state")
-	eq(st.owned_upgrades, f.ownedUpgrades, "owned upgrades")
-	eq(st.domes.map(func(d): return {"hp": d.hp, "maxHp": d.max_hp}), f.domes, "domes")
-	eq(st.missed.map(func(x): return x.id), f.missed, "missed")
-	eqf(sim.accuracy(), f.accuracy, "accuracy")
+	eqf(records, fx.records, "%s: records" % name)
+	var mine := _final_state(sim)
+	for key in fx.final.keys():
+		eqf(mine.get(key), fx.final[key], "%s: final %s" % [name, key])
+
+
+func test_scripted_battles_match_ts_event_by_event() -> void:
+	var fx: Dictionary = fixture("battles")
+	eq(fx.keys(), ["classic", "classes", "boss", "finalBoss", "convoy", "rescue", "minefield", "ace"])
+	for name in fx.keys():
+		_check_scenario(name, fx[name])
 
 
 func test_scripted_boarding_matches_ts() -> void:

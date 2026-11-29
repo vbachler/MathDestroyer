@@ -5,7 +5,7 @@ extends Node
 ## like a paused Phaser scene's camera). `target` is what moves: the scene's Node2D (position) or a
 ## CanvasLayer (offset).
 ## Shake (Phaser Shake effect): every frame the view is offset by a random amount within
-## +-intensity * view size; a shake started while one runs is ignored (Phaser without `force`).
+## +-intensity * view size; a shake started while one runs is ignored (unless `force`).
 
 var target: Object
 var _shake_ms := 0.0
@@ -25,8 +25,9 @@ var is_shaking: bool:
 		return _shake_left > 0
 
 
-func shake(duration_ms: float, intensity: float) -> void:
-	if _shake_left > 0:
+## `force` (Phaser shake force): restarts the shake even while one runs.
+func shake(duration_ms: float, intensity: float, force: bool = false) -> void:
+	if _shake_left > 0 and not force:
 		return
 	_shake_ms = duration_ms
 	_shake_left = duration_ms

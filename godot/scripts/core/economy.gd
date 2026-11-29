@@ -62,9 +62,11 @@ static func next_module_cost(owned: Dictionary, module_id: String) -> Variant:
 	return null if tier >= m.max_tier else m.costs[tier]
 
 
-## args = {score, won, domes_standing, salvage_tier}
+## Credits of a mission; a won boss fight (boss_win) pays Bosses.BOSS_CREDITS_MULT (3) times a normal win.
+## args = {score, won, domes_standing, salvage_tier, boss_win?}
 static func mission_credits(args: Dictionary) -> int:
-	return Js.round((args.score / 10.0 + (30.0 if args.won else 0.0) + 5.0 * args.domes_standing) * (1.0 + 0.2 * args.salvage_tier))
+	var credits := Js.round((args.score / 10.0 + (30.0 if args.won else 0.0) + 5.0 * args.domes_standing) * (1.0 + 0.2 * args.salvage_tier))
+	return credits * Bosses.BOSS_CREDITS_MULT if args.won and args.get("boss_win", false) else credits
 
 
 ## Buys the next tier. Returns a new SaveData, or null if unaffordable, maxed or unknown.

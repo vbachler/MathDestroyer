@@ -1,13 +1,13 @@
 extends GameScene
 ## Port of src/scenes/MenuScene.ts: title screen: the menu picture, the game name small in the
-## lower left, three buttons, HR / EN.
+## lower left, four buttons, HR / EN.
 
 const LEFT := 64.0
 const TITLE_BOTTOM := 492.0
 const BUTTON_W := 180.0
 const BUTTON_H := 36.0
-const BUTTON_STEP := 46.0
-const FIRST_BUTTON_Y := 534.0
+const BUTTON_STEP := 44.0
+const FIRST_BUTTON_Y := 522.0
 ## One full drift cycle of the background (there and back), ms.
 const DRIFT_MS := 60000.0
 
@@ -28,9 +28,16 @@ func create(_data: Dictionary) -> void:
 	}))
 	title.set_origin(0, 1)
 	title.z_index = UiTheme.DEPTH.hud
+	# A small star after the title once the story's ending has been seen.
+	if Story.has_seen(App.save, Story.SEEN_ENDING):
+		var star := PText.make(self, title.position.x + title.width + 10, TITLE_BOTTOM - UiTheme.SIZES.hero + 8, "★", TextStyles.title({
+			"font_size": UiTheme.SIZES.heading, "color": UiTheme.css(UiTheme.PRIMARY),
+		}))
+		star.z_index = UiTheme.DEPTH.hud
 
 	var buttons := [
-		[App.t("common.menu.play"), func(): App.goto("star_map"), "primary"],
+		[App.t("common.menu.play"), func(): _play(), "primary"],
+		[App.t("common.menu.codex"), func(): App.goto("codex"), "ghost"],
 		[App.t("common.menu.mastery"), func(): App.goto("mastery", {"from": "menu"}), "ghost"],
 		[App.t("common.menu.settings"), func(): App.goto("settings"), "ghost"],
 	]
@@ -41,6 +48,14 @@ func create(_data: Dictionary) -> void:
 		btn.z_index = UiTheme.DEPTH.hud
 
 	_create_language_switch()
+
+
+## Start: the prologue the first time, then the star map.
+func _play() -> void:
+	if Story.prologue_due(App.save):
+		App.goto("cutscene", preload("res://scenes/cutscene.gd").cutscene_data(Story.prologue_cutscene(), {"scene": "star_map"}))
+	else:
+		App.goto("star_map")
 
 
 ## bg_menu with a very slow drift and zoom (a few pixels over a minute); a soft shade under the title.

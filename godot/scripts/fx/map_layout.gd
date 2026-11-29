@@ -173,7 +173,7 @@ static func sector_label_offset(cx: float, cy: float, radius: float, label_w: fl
 # ------------------------------------------------------------------ call card
 
 const CARD_W := 360
-const CARD_H := 150
+const CARD_H := 168
 const CARD_MARGIN := 16
 
 ## Where the call card may sit, in order of preference: bottom-right, bottom-left, top-right, top-left.
@@ -181,7 +181,7 @@ const CARD_ANCHORS := [
 	{"x": VIEW_W - CARD_MARGIN - CARD_W, "y": VIEW_H - CARD_MARGIN - CARD_H, "w": CARD_W, "h": CARD_H},
 	{"x": CARD_MARGIN, "y": VIEW_H - CARD_MARGIN - CARD_H, "w": CARD_W, "h": CARD_H},
 	{"x": VIEW_W - CARD_MARGIN - CARD_W, "y": 64, "w": CARD_W, "h": CARD_H},
-	{"x": CARD_MARGIN, "y": 100, "w": CARD_W, "h": CARD_H},
+	{"x": CARD_MARGIN, "y": 128, "w": CARD_W, "h": CARD_H},
 ]
 
 

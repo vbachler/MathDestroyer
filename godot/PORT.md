@@ -228,3 +228,145 @@ hangs it.
 (windowed, not headless): boot runs, then `<scene>` starts with `<data>`, N frames (default 30) are
 processed, the viewport is saved and Godot quits. `--shot=boot` captures the loading screen,
 `--shot=dev_widgets` the widget gallery. Add `--fixed-fps 60` before `--` for frame-exact timing.
+
+## Phase 2: sync with the web game (v9–v14)
+
+Since the first port (commit 4ca597b) the web game gained (see ARCHITECTURE.md v9–v14, STORY.md):
+v9 attack balance, v10 enemy classes/factions + contact card, v11 bosses (warlords), v12 story
+(cutscenes, codex, story.json), v13 mission types + sector liberation, v14 warlord rift arrival,
+plus short sender names on call cards and story clips paced to the voice. The Godot port must match
+again, 1:1 like phase 1 (same numbers, same rng, same save JSON, same texts, same layout).
+
+Work split (in this order; 2 and 3 may run in parallel, file ownership below):
+1. **Core**: port the new/changed `src/core/*` (enemies, bosses, missions, story, battle, save,
+   economy, content changes) to `scripts/core/`, regenerate fixtures (`tools/godot-fixtures.gen.ts.txt`)
+   and extend tests so the scripted battle/boarding/boss/mission runs match the TS event by event.
+   Also re-run `npm run godot:sync` (new art, voice, story images) and `npm run audio:render` for all new
+   Sfx methods (boss music bed, riftOpen/riftEmerge, tractorBeam, proximityBeep, convoyHorn, warp,
+   freedChime, bossCharge, bossExplosion...) and extend `sfx.gd` with them.
+2. **Battle side** (owns scenes/battle.gd, boarding.gd, results.gd, scripts/fx/* battle files and new
+   ones: contact_card, boss_ship, boss_arrival, radio_line, mission objects): enemy classes, contact
+   card, bosses, rift arrival (camera distortion via a CanvasItem shader on a full-screen BackBuffer),
+   missions in battle, results lines.
+3. **Meta side** (owns scenes/menu.gd, star_map.gd, station.gd, codex.gd, cutscene.gd, settings, and
+   their fx): cutscenes (story clips converted to Ogg Theora `.ogv` for Godot's VideoStreamPlayer,
+   paced to the voice like the web game, image fallback), codex, star map liberation haze, objective
+   line, mission icons, call card changes, story triggers.
+
+## Phase 2 core (as built)
+
+**New core modules** (`scripts/core/`, same constants and names as the TS, snake_case):
+- `Enemies` (enemies.ts): `FACTIONS`, `ENEMY_CLASSES`, `CLASS_DEFS[cls]` = `{hp, size, speed, armed, points, unlock}`,
+  `SWARM_SIZE`, `SWARM_GAP_MS`, `HEAVY_LANES`, `SINGLE_ALIVE`, `INITIAL_CONTACTS`, `faction_for_skill`,
+  `faction_for_sector`, `unlocked_classes`, `class_for_spawn(rng, wave, unlocked)`, `class_points`, `contact_key(faction, cls)`.
+- `Bosses` (bosses.ts): constants (`BOSS_CHARGE_MS`, `ENRAGE_FACTOR`, `BOSS_CREDITS_MULT`, ...), `boss_planet_of_sector`,
+  `is_boss_planet`, `boss_for(planet_id, speed_scale)` -> BossDef `{id, faction, tier, name_key, generators, chain,
+  core_hp, enrage, barrage_ms}` or null, `boss_planets()`, `boss_charge_ms(speed_scale)`.
+- `Missions` (missions.ts): all constants (`FREIGHTER_*`, `POD_*`, `ACE_*`, `CHAIN_MINE_*`, ...), `mission_for(planet_id)`,
+  `has_domes(type)`, `freighter_target_x`, `pods_needed`, `pod_spawn_share`, `chain_mine_chance`, `fact_difficulty`,
+  `ace_name_for(planet_id)`.
+- `Story` (story.ts, now complete): calls never carry skill intros (v12); `mark_seen` kept for old callers. New:
+  `LINE_SENDERS`, `line_sender(key)`, `prologue_keys()`, `chapter_keys(skill)`, `chapter_title_key`, `drip_key`,
+  `ending_keys()`, `all_line_keys()`, `drip_skills()`, `story_images()`, `seen_chapter_key`, `seen_drip_key`, `has_seen`,
+  `mark_story_seen(save, keys: Array)` (TS rest args -> one Array), `prologue_cutscene()` / `chapter_cutscene(skill)` /
+  `ending_cutscene()` -> `{id, panels: [{image, sender, key}], title_key, seen}`, `prologue_due`, `chapter_due`,
+  `final_boss_id()`, `ending_due`, `location_skill`, `next_cutscene(save)`, `won_planets_of_skill`,
+  `pending_drip(save, skill)` -> `{n, key, seen}`, `CODEX_IDS`, `codex_unlocked(save)`, `seen_lines(save)`,
+  `boss_sectors()`, `free_total()` (25), `is_sector_free`, `freed_count`, `sector_freed_by(planet_id)`, `FREED_SENDERS`,
+  `freed_key(faction)`, `objective_for(save)` -> `{key, params, key_params}` (translate `key_params` values first) or null.
+- `Save`: `contacts` (always holds `raider:scout`) and `bosses_defeated` (JSON `contacts` / `bossesDefeated`, same
+  migration: legacy bare skill ids in `story.seen` also get `chapter:<skill>`), `Save.add_contact(save, key)`,
+  `apply_mission(save, {..., boss_id})` adds a won boss once. `Economy.mission_credits({..., boss_win})` pays x3.
+
+**BattleSim** (battle_sim.gd; shapes in battle.gd's header). Config adds `contacts` (pass `App.save.contacts`; omitted =
+no contact cards) and `mission` (pass `Missions.mission_for(planet_id)`; omitted = `warlord` on a boss planet, else
+`defend`). Enemies carry `role` ("ship" | "mine" | "ace"), `cls`, `faction`, `hp`, `max_hp`, `size`, `fact_at`.
+State adds `contact`, `boss`, `mission`, `freighter`, `pods`, `rescue`, `ace`. Two scene-ended phases:
+`contact` (event `contactStart {enemy, key}`: show the card, add the key with `Save.add_contact` and persist, then
+`end_contact()`) and `bossIntro` (event `bossIntro {boss}`: the rift arrival, then `end_boss_intro()`). Queries:
+`boss_definition()`, `is_boss_wave()`, `boss_targets()` (live generators or the core; answered like enemies, at
+`Battle.BOSS_Y`), `skip_to_wave(w)` (dev/tests). `Battle.BOSS_X/BOSS_Y`, `Battle.generator_xs(n)`.
+All TS events with snake_case fields: `spawn {enemy, launched_by}` (carrier id for a launched drone, else null),
+`armorHit {enemy, hp_left, points, by_turret}`, `generatorHit/bossHit {target, hp_left, points}`,
+`generatorDown {target, points}`, `bossCore {target}`, `bossEnrage`, `bossCharge`, `bossBarrage {hull}`,
+`bossDefeated {boss, points}` (then `won`), `freighterHit {enemy, hp}`, `freighterRepair {hp}`, `convoyLeaving {points}`,
+`podSpawn {pod}`, `podRescued {pod, points, saved}`, `podLost {pod, lost}`, `mineBlast {enemy, hull}`,
+`aceArrive {enemy, appearance}`, `aceHit {enemy, hp_left, points}`, `aceDown {enemy, points}`, `aceEscape {enemy}`.
+Results (TS BattleScene): `boss_win = won and state.boss != null and state.boss.phase == "dead"`,
+`Economy.mission_credits({..., boss_win})`, `Save.apply_mission(..., boss_id = state.boss.def.id if boss_win else null)`,
+`Story.sector_freed_by(planet_id)` when `boss_win`.
+
+**Fixtures and tests.** `tools/godot-fixtures.gen.ts.txt` writes `tests/fixtures/battles.json` (replaces battle.json):
+8 scripted runs replayed by `test_port_fixtures.gd` event by event (ids, problems, classes, roles, hp, y, points,
+pods' x/y) plus records and the final state (boss, freighter, rescue, ace, enemies): `classic` (phase-1 run),
+`classes` (div-a with contact cards: every class, swarms, carrier launches, armour hits), `boss` (add-10 warlord from
+wave 1: generators, core, enrage, barrages, a boarding, defeat), `finalBoss` (core.1), `convoy`, `rescue`,
+`minefield`, `ace`. New test files: test_enemies, test_bosses, test_missions, test_storyline (ports of the vitest
+cases; the asset/art-fallback cases of enemies/bosses.test.ts belong to the scripts/fx port); test_story, test_save,
+test_battle (determinism with boss), test_i18n (codex./mission. prefixes) and test_layering updated.
+
+**Sync.** `npm run godot:sync` now also writes `assets/story/<name>.ogv` (Ogg Theora, ffmpeg libtheora q 7,
+1280x720, 48 fps, no audio; re-encoded when the mp4 is newer; ~85 MB for the 19 clips) and does not copy the mp4s.
+Story images (`story/*.jpg`), new ships/missions sprites and every voice clip (`voice/en/*.wav`, incl. the
+`battle.boss.*` lines) are mirrored as before. `load("res://assets/story/x.ogv")` gives a VideoStreamTheora.
+
+**Audio (v10-v14).** Rendered and in `sfx.gd` (same names in snake_case): `tractor_beam(duration)` (rendered at the
+game's 0.75 s), `proximity_beep(level)` (levels 0/0.25/0.5/0.75/1, nearest + level-corrected), `convoy_horn()`,
+`warp(out)` (`warp_in` / `warp_out`), `freed_chime()`, `boss_charge(duration)` (all 16 durations 2.5 / speed scale
+the game can produce), `boss_explosion()`, `rift_open(duration, crackles = null) -> Array`, `rift_emerge()`,
+`rift_stop()`, constants `Sfx.RIFT_GAP_SEC` / `Sfx.RIFT_EMERGE_LEAD` (0.15 / 0.15). The rift sound has its lightning
+crackles baked in: it is rendered at 7.5 s (warlords) and 9.2 s (final boss), 3 variants each with their own strike
+times (BossArrival's formula, in the manifest as `strikes`); `rift_open` returns the strike times of the variant it
+plays, so the arrival visuals must use those (TS passes them the other way round). `Sfx.rift_strikes(sec)` draws a
+list without sound. `start_ambience("boss")`: `bed_boss` drone + `boss_music` (8-bar loop: drums, bass, alarm, pads;
+fades in over 1.5 s) + `boss_hats` (same length, started together), hats fade in with tau 0.3 s while
+`set_tension(level >= 0.5)` (the TS scene passes 1 when enraged). New sounds have no Chrome loudness trim (gain 1).
+The Master limiter ceiling is capped at -0.1 dBFS (boss_explosion renders peak +0.4 dBFS). audio_check covers all of it.
+
+## Phase 2 meta side (as built)
+
+- `scenes/cutscene.gd` (CutsceneScene.ts): data `{panels, title, seen, on_done: {scene, data}}`, built with
+  `preload("res://scenes/cutscene.gd").cutscene_data(Story.xxx_cutscene(), {"scene": "star_map"})`. Picture per panel:
+  `assets/story/<name>.ogv` in a VideoStreamPlayer (muted, plays once, `speed_scale` = clip length 81/16 s / summed
+  (voice ms + 1.2 s) of the panels sharing the image, clamped 0.3..1; paused just before its end = holds the last
+  frame; zoom 1.02), else `story/<name>.jpg` (Ken Burns 1.06 / 14 s), else bg_starmap. Voice lengths: the asset
+  manifest's `voiceMs` (written by tools/process-art.mjs from the en wavs). Voice end is detected by polling
+  `VoiceLine.is_playing()` (TS onEnd). Static helpers: `story_image(name)` (registers `story_<name>` in Assets on
+  first use), `clip_path`, `clip_rate`, `clip_span_ms`, `line_portrait`. Dev data `{story: "prologue"|"ending"|<skill>,
+  start_panel: n}` for screenshots.
+- `scenes/codex.gd` (CodexScene.ts), data `{tab: "entries"|"messages"}`; geometry masks are clipping Controls.
+- Menu: DNEVNIK button, ★ after the ending, prologue on the first KRENI. App registers `cutscene`, `codex`.
+- Star map: story redirect (`Story.next_cutscene`) on create and after a jump into a new skill; HUD freed counter +
+  objective (`objective_text(Story.objective_for(save))`); data `{after_win}` (or `afterWin`) -> radio drip,
+  `{freed: sector_id}` -> sector-freed moment (galaxy, camera, `GalaxyView.play_freed`, `Sfx.freed_chime`, radio
+  line via the battle side's `RadioLine`); call cards carry the planet's mission, boss line on boss planets, short
+  sender names (`story.senderShort.*`), `CallCard._fit_sender` keeps the name left of the tag plate.
+  Dev data `{open_planet: id}` opens that planet's card.
+- Map fx: `SectorClouds.bake_sector_haze`, GalaxyView red/blue haze + free glyph + freed rings, SystemView boss ring
+  and mission icon after the name, `MapGlyphs.draw_mission_glyph` / `draw_boss_glyph` / `draw_free_glyph` /
+  `MISSION_COLOR`, MapLayout `CARD_H` 168 and the top-left anchor at y 128.
+- Dev arg `--save=<json file>`: the run starts from that save kept in memory (user:// untouched), for screenshots.
+- Tests: `tests/test_story_ui.gd`.
+
+## Phase 2 battle side (as built)
+
+- `scenes/battle.gd`: classes (Assets.enemy_look_for, faction glow, hp pips, armour flash + tag flip, carrier
+  launch slide), contact card (`ContactCard`, voice, Save.add_contact + persist, `end_contact`), bosses
+  (`BossShip`, `RadioLine`, boss bar, enrage, barrage, death), v14 rift (`BossArrival`), missions (freighter
+  `FreighterShip`, pods + tractor beam, mines + proximity beeps, ace ring/banner/warp, mission banner and HUD
+  line), results data {mission, forced_mission, mission_line, freed_sector, boss}. Data `mission` overrides
+  Missions.mission_for (Results' retry keeps it). Results sends the map {after_win, freed}.
+- `BossArrival` (scripts/fx/boss_arrival.gd): rift textures drawn once (`prepare_textures`, additive alpha
+  buffers = the canvas "lighter" strokes); barrel distortion = a CanvasLayer (layer 1) with a BackBufferCopy and
+  a ColorRect running Phaser's Barrel shader on the screen texture. Deviation: the strike times come from
+  `Sfx.rift_open()` (opts.strikes); the scene calls it before building the arrival.
+- `EnemyShip.new(parent, x, y, problem, look_or_key, size, opts)`; `CameraFx.shake(ms, i, force)`;
+  `Dashboard.set_stations_text`. Assets: `IMG.missions`, `FACTION_SHIP_KEYS`, `FACTION_COLOR`, `BOSS_SHIP_KEYS`,
+  `BOSS_COLOR`, `STORY_IMAGE_KEYS`, `faction_ship_key`, `boss_ship_key`, `story_image_key`, `enemy_look_for`,
+  `boss_look_for`, `boss_voice_url_for`, `line_portrait` (`has` Callable optional, default Assets.has_image).
+- Dev data for screenshots (`--data={"planet_id":..., "dev": {...}}`, the save stays in memory): `contacts`,
+  `boss_now`, `no_barrage`, `hull`, `autoplay_ms` (answers the lowest enemy / pod / boss target, closes
+  contact cards unless `keep_contact`), `pick_upgrade`, `freeze_at_ms`, `freeze_on {event, ms}` (stops the
+  scene for a still frame). `dev_boss_now()` = TS `__bossNow`.
+- `tests/playthrough.gd -- --mission=<type>` / `-- --boss=<sector>`: one mission of each type and a warlord
+  (all 3 waves) through the keyboard path.

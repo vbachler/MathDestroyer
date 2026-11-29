@@ -25,7 +25,8 @@ var root: Node2D
 var _orbits: PGraphics
 var _sun_parts: Array[PImage] = []
 var _deco: PGraphics
-## {id, img, label, size, rx, speed, angle, front, mastery, hostile, attack, side, label_alpha}
+## {id, img, label, size, rx, speed, angle, front, mastery, hostile, attack, boss_id, boss_down, mission,
+##  side, label_alpha}  (boss_id: the planet's boss (v11) or null; mission: its MissionType (v13))
 var _planets: Array = []
 var _calls: Array = []
 var _focus_id = null
@@ -99,7 +100,8 @@ func show(system: Dictionary, save: Dictionary, now: float) -> void:
 		_planets.append({
 			"id": p.id, "img": img, "label": label, "size": size, "rx": rx, "speed": MapLayout.orbit_speed(rx),
 			"angle": float(p.angle), "front": MapLayout.in_front(p.angle), "mastery": 0.0, "hostile": false,
-			"attack": false, "side": 1, "label_alpha": 0.0,
+			"attack": false, "boss_id": _boss_id(p.id), "boss_down": false, "mission": Missions.mission_for(p.id),
+			"side": 1, "label_alpha": 0.0,
 		})
 	# Draw order: orbits, far planets, sun, near planets, decorations and labels.
 	for p in _planets:
@@ -119,12 +121,18 @@ func show(system: Dictionary, save: Dictionary, now: float) -> void:
 	_choose_label_sides()
 
 
-## Re-reads mastery, hold and attack state of the planets.
+static func _boss_id(planet_id: String) -> Variant:
+	var b = Bosses.boss_for(planet_id)
+	return b.id if b != null else null
+
+
+## Re-reads mastery, hold, attack and boss state of the planets.
 func refresh(save: Dictionary, now: float) -> void:
 	for p in _planets:
 		p.mastery = Mastery.planet_mastery(p.id, save)
 		p.hostile = Galaxy.planet_hold(p.id, save) == "hostile"
 		p.attack = Galaxy.under_attack(p.id, save, now)
+		p.boss_down = p.boss_id != null and save.get("bosses_defeated", []).has(p.boss_id)
 
 
 ## Planets that carry a pending call (they blink). calls: Array of {planet_id, kind}.
@@ -221,7 +229,7 @@ func _choose_label_sides() -> void:
 	var left := (12 - root.position.x) / s
 	var kept := 0
 	for p in _planets:
-		var w: float = p.label.width
+		var w: float = p.label.width + 18
 		var h: float = p.label.height
 		var y1: float = p.img.position.y - p.size / 2.0 - LABEL_RISE + 4
 		var y0 := y1 - h
@@ -260,6 +268,13 @@ func _draw_decorations(time: float, dt_ms: float) -> void:
 		var y: float = p.img.position.y
 		var r: float = p.size / 2.0
 		Glyphs.draw_ring(g, x, y, r + 4, p.mastery, UiTheme.BAND_COLORS[Mastery.mastery_band(p.mastery)], 1.5)
+		if p.boss_id != null:
+			# Boss ring: red, slowly breathing; dimmed once the boss is defeated.
+			var ba: float = 0.28 if p.boss_down else 0.7 + 0.25 * sin(time / 380.0)
+			g.line_style(2, UiTheme.DANGER, ba)
+			g.stroke_circle(x, y, r + 9)
+			g.line_style(1, UiTheme.DANGER, ba * 0.45)
+			g.stroke_circle(x, y, r + 12.5)
 		if p.hostile:
 			MapGlyphs.draw_static_sigil(g, x - r - 4, y - r - 2, 11, UiTheme.DANGER, 0.95)
 		if p.attack:
@@ -283,3 +298,9 @@ func _draw_decorations(time: float, dt_ms: float) -> void:
 			g.line_style(1, UiTheme.TEXT, 0.35 * a)
 			g.line_between(x + p.side * r * 0.72, y - r * 0.72, lx - p.side * 4, ly + 3)
 			g.line_between(lx - p.side * 4, ly + 3, lx + p.side * label.width, ly + 3)
+			var gx: float = lx + p.side * (label.width + 11)
+			var gy: float = ly - label.height / 2 + 1
+			if p.mission == "warlord":
+				MapGlyphs.draw_boss_glyph(g, gx, gy, 11, UiTheme.DANGER, minf(1, a * (0.45 if p.boss_down else 1.15)))
+			else:
+				MapGlyphs.draw_mission_glyph(g, p.mission, gx, gy, 12, MapGlyphs.MISSION_COLOR[p.mission], minf(1, a * 1.15))

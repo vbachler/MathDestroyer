@@ -2,8 +2,10 @@ class_name Save
 ## Port of src/core/save.ts. In memory a SaveData is a Dictionary with snake_case keys:
 ##   {version: 1, locale, credits, modules: {id: tier}, stats: {stat_id: FactStats}, planets: {planet_id: PlanetProgress},
 ##    settings: {sfx_volume, music_volume, keypad_always_visible, game_speed, density},
-##    totals: {missions, wins, best_score: {planet_id: score}}, story: {seen: [skill ids]},
-##    location: {sector_id, system_id}}
+##    totals: {missions, wins, best_score: {planet_id: score}},
+##    story: {seen: [v12 keys: prologue, chapter:<skill>, drip:<skill>.<n>, ending (legacy: bare skill ids)]},
+##    location: {sector_id, system_id}, contacts: ["faction:class"], bosses_defeated: [boss ids]}
+## (JSON: contacts / bossesDefeated.)
 ## The JSON on disk keeps the TS camelCase field names (serialize / migrate convert), so a save file
 ## is interchangeable with the browser game's localStorage value.
 
@@ -107,7 +109,19 @@ static func default_save() -> Dictionary:
 		"totals": {"missions": 0, "wins": 0, "best_score": {}},
 		"story": {"seen": []},
 		"location": default_location(),
+		"contacts": Array(Enemies.INITIAL_CONTACTS),
+		"bosses_defeated": [],
 	}
+
+
+## The save with one more met enemy type (unchanged copy when it is known already).
+static func add_contact(save: Dictionary, key: String) -> Dictionary:
+	var out := save.duplicate()
+	var contacts: Array = save.contacts.duplicate()
+	if not contacts.has(key):
+		contacts.append(key)
+	out.contacts = contacts
+	return out
 
 
 static func _num(v: Variant, fallback: Variant) -> Variant:
@@ -161,6 +175,15 @@ static func _string_list(v: Variant) -> Array:
 	for x in v:
 		if x is String and not out.has(x):
 			out.append(x)
+	return out
+
+
+## story.seen with v12 keys: a legacy bare skill id (the old intro) also gets chapter:<skill>.
+static func _story_seen(v: Variant) -> Array:
+	var out := _string_list(v)
+	for s in out.duplicate():
+		if CoreTypes.SKILL_IDS.has(s) and not out.has("chapter:" + s):
+			out.append("chapter:" + s)
 	return out
 
 
@@ -234,9 +257,21 @@ static func migrate(raw: Variant) -> Dictionary:
 			"wins": _num(totals.get("wins"), 0),
 			"best_score": _current_planets_only(_number_record(totals.get("bestScore"))),
 		},
-		"story": {"seen": _string_list(story.get("seen"))},
+		"story": {"seen": _story_seen(story.get("seen"))},
 		"location": sanitize_location(raw.get("location")),
+		"contacts": _contacts(raw.get("contacts")),
+		"bosses_defeated": _string_list(raw.get("bossesDefeated")),
 	}
+
+
+## INITIAL_CONTACTS missing from the list first, then the saved ones.
+static func _contacts(v: Variant) -> Array:
+	var saved := _string_list(v)
+	var out: Array = []
+	for k in Enemies.INITIAL_CONTACTS:
+		if not saved.has(k):
+			out.append(k)
+	return out + saved
 
 
 static func _stats_json(stats: Dictionary) -> Dictionary:
@@ -273,6 +308,8 @@ static func to_json_data(save: Dictionary) -> Dictionary:
 		"totals": {"missions": save.totals.missions, "wins": save.totals.wins, "bestScore": save.totals.best_score},
 		"story": {"seen": save.story.seen},
 		"location": {"sectorId": save.location.sector_id, "systemId": save.location.system_id},
+		"contacts": save.contacts,
+		"bossesDefeated": save.bosses_defeated,
 	}
 
 
@@ -317,10 +354,13 @@ static func write_save(storage: StorageAdapter, save: Dictionary) -> void:
 	storage.set_item(SAVE_KEY, serialize(save))
 
 
-## Applies mission results: mastery records (by stat id), planet progress, credits, totals. Pure.
-## args = {planet_id, records: Array[AnswerRecord], credits, score, won, accuracy, now}
+## Applies mission results: mastery records (by stat id), planet progress, credits, totals, and a won
+## boss fight (boss_id) to bosses_defeated. Pure.
+## args = {planet_id, records: Array[AnswerRecord], credits, score, won, accuracy, now, boss_id?}
 ## AnswerRecord = {fact_id, outcome, response_ms}
 static func apply_mission(save: Dictionary, args: Dictionary) -> Dictionary:
+	var boss_id = args.get("boss_id")
+	var beaten: bool = args.won and boss_id is String and boss_id != "" and not save.bosses_defeated.has(boss_id)
 	var stats: Dictionary = save.stats.duplicate()
 	for r in args.records:
 		var prev = stats.get(r.fact_id)
@@ -341,6 +381,8 @@ static func apply_mission(save: Dictionary, args: Dictionary) -> Dictionary:
 	out.modules = save.modules.duplicate()
 	out.story = {"seen": save.story.seen.duplicate()}
 	out.location = save.location.duplicate()
+	out.contacts = save.contacts.duplicate()
+	out.bosses_defeated = save.bosses_defeated + [boss_id] if beaten else save.bosses_defeated.duplicate()
 	out.totals = {
 		"missions": save.totals.missions + 1,
 		"wins": save.totals.wins + (1 if args.won else 0),

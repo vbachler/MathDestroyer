@@ -1,15 +1,18 @@
 // Generator of the reference data used by godot/tests/test_rng.gd and test_port_fixtures.gd
 // (godot/tests/fixtures/*.json): runs the TS core and dumps rng outputs, the galaxy, sector pools,
-// scheduler waves and a scripted battle / boarding. Kept as .txt so vitest does not pick it up.
+// scheduler waves, scripted battles (battles.json: every enemy class with contact cards, two boss
+// fights, one mission of each type) and a scripted boarding. Kept as .txt so vitest does not pick it up.
 // Regenerate after changing src/core:
 //   cp tools/godot-fixtures.gen.ts.txt tests/_godot_fixtures.gen.test.ts
 //   npx vitest run tests/_godot_fixtures.gen.test.ts
 //   rm tests/_godot_fixtures.gen.test.ts
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { it } from 'vitest';
 import { BattleSim } from '../src/core/battle';
+import type { BattleConfig, BattleEvent } from '../src/core/battle';
 import { BoardingSim } from '../src/core/boarding';
-import { SECTORS } from '../src/core/content';
+import { bossPlanetOfSector } from '../src/core/bosses';
+import { SECTORS, planetsOfSector } from '../src/core/content';
 import { createMissionScheduler } from '../src/core/scheduler';
 import { sectorFacts, generateFact, sectorCategories, sectorKind } from '../src/core/factgen';
 import { createRng } from '../src/core/rng';
@@ -51,45 +54,8 @@ it('writes fixtures', () => {
   }
   writeFileSync(`${OUT}/scheduler.json`, JSON.stringify(sched, null, 1));
 
-  const sim = new BattleSim({
-    planetId: 'add-10.1', totalWaves: 3, stats: {}, planets: {}, modules: { headStart: 2, hull: 1 }, now: 1_700_000_000_000,
-    seed: 7, speedScale: 1.08, density: 1,
-  });
-  const log: unknown[] = [];
-  for (let i = 0; i < 2500 && sim.state.phase !== 'won' && sim.state.phase !== 'lost'; i++) {
-    const ev = sim.update(i % 3 === 0 ? 120 : 33);
-    for (const e of ev) log.push({ step: i, type: e.type, ...('enemy' in e ? { enemy: e.enemy.id, fact: e.enemy.fact.id } : {}) });
-    if (sim.state.phase === 'waveCleared') {
-      const offers = sim.offers();
-      const ev2 = offers.length > 0 ? sim.pickUpgrade(offers[i % offers.length].def.id) : sim.nextWave();
-      log.push({ step: i, type: 'picked', ids: offers.map((o) => o.def.id), n: ev2.length });
-    }
-    if (sim.state.phase === 'boarding') {
-      const bf = sim.boardingFacts();
-      sim.resolveBoarding({ repelled: true, records: [], kills: 3 });
-      log.push({ step: i, type: 'boarded', facts: bf.map((f) => f.id) });
-    }
-    if (i % 7 === 0 && sim.state.enemies.length > 0) {
-      const target = [...sim.state.enemies].sort((a, b) => b.y - a.y)[0];
-      for (const ch of String(target.fact.answer)) {
-        if (ch === '-') sim.toggleSign(); else sim.typeDigit(Number(ch));
-      }
-      if (target.fact.answer < 0 && !sim.state.input.startsWith('-')) sim.toggleSign();
-      const ev3 = sim.submit();
-      log.push({ step: i, type: 'submit', events: ev3.map((e) => e.type) });
-    } else if (i % 23 === 0) {
-      sim.typeDigit(9); sim.typeDigit(9); sim.typeDigit(9);
-      log.push({ step: i, type: 'submitWrong', events: sim.submit().map((e) => e.type) });
-    }
-  }
-  const st = sim.state;
-  writeFileSync(`${OUT}/battle.json`, JSON.stringify({
-    log, records: sim.records, final: {
-      phase: st.phase, timeMs: st.timeMs, wave: st.wave, score: st.score, streak: st.streak, bestStreak: st.bestStreak,
-      kills: st.kills, wrongAnswers: st.wrongAnswers, ownedUpgrades: st.ownedUpgrades, hull: st.hull, boardings: st.boardings,
-      domes: st.domes, missed: st.missed.map((f) => f.id), accuracy: sim.accuracy(),
-    },
-  }, null, 1));
+  writeFileSync(`${OUT}/battles.json`, JSON.stringify(battleFixtures(), null, 1));
+  rmSync(`${OUT}/battle.json`, { force: true });   // the single battle of phase 1 is battles.json "classic"
 
   const bfacts = sectorFacts('mul-c').slice(0, 8);
   const b = new BoardingSim({ facts: bfacts, seed: 11, speedScale: 1.25, density: 0.75 });
@@ -109,3 +75,142 @@ it('writes fixtures', () => {
   }
   writeFileSync(`${OUT}/boarding.json`, JSON.stringify({ log: blog, records: b.records, final: { ...b.state, crawlers: b.state.crawlers.map((c) => c.id) } }, null, 1));
 });
+
+// ---------------------------------------------------------------------- scripted battles
+// godot/tests/test_port_fixtures.gd ports summary(), scriptedRun() and finalState() line by line.
+
+type Scenario = {
+  name: string;
+  cfg: Omit<BattleConfig, 'stats' | 'planets' | 'now' | 'totalWaves'>;
+  /** Seeds tried in order until the run logs every `need` (event types, `cls:<class>` spawns, `launched`). */
+  seeds?: number[];
+  maxSteps: number;
+  /** Answer every n-th step: the values tried (with every seed) until `need` is met; default [7]. */
+  answers?: number[];
+  need: string[];
+};
+
+/** One logged event: its type plus the fields the port must reproduce (ids, problems, positions, numbers). */
+function summary(step: number, e: BattleEvent): Record<string, unknown> {
+  const o: Record<string, unknown> = { step, type: e.type };
+  const x = e as unknown as Record<string, any>;
+  if (x.enemy) Object.assign(o, { enemy: x.enemy.id, fact: x.enemy.fact.id, cls: x.enemy.cls, role: x.enemy.role, hp: x.enemy.hp, y: x.enemy.y });
+  if (x.target) Object.assign(o, { target: x.target.id, kind: x.target.kind, fact: x.target.fact.id, thp: x.target.hp });
+  if (x.pod) Object.assign(o, { pod: x.pod.id, fact: x.pod.fact.id, x: x.pod.x, y: x.pod.y });
+  if (x.boss) o.bossPhase = x.boss.phase;
+  if (e.type === 'explainStart') o.fact = e.fact.id;
+  if (e.type === 'freighterHit' || e.type === 'freighterRepair') o.fhp = e.hp;
+  for (const k of ['points', 'hull', 'hpLeft', 'launchedBy', 'key', 'appearance', 'saved', 'lost', 'domeIndex',
+    'destroyed', 'byTurret', 'fast', 'wave', 'typed']) if (k in x) o[k] = x[k];
+  return o;
+}
+
+/** Plays a mission with a fixed script: contact cards and the boss intro end at once, upgrades by step,
+ *  boardings repelled (3 kills), every `answerEvery`-th step the lowest target (enemy, boss target or pod) is answered,
+ *  every 23rd a wrong 999. */
+function scriptedRun(sim: BattleSim, maxSteps: number, answerEvery: number): unknown[] {
+  const log: unknown[] = [];
+  for (let i = 0; i < maxSteps && sim.state.phase !== 'won' && sim.state.phase !== 'lost'; i++) {
+    if (sim.state.phase === 'contact') {
+      for (const e of sim.endContact()) log.push(summary(i, e));
+    }
+    if (sim.state.phase === 'bossIntro') {
+      for (const e of sim.endBossIntro()) log.push(summary(i, e));
+    }
+    for (const e of sim.update(i % 3 === 0 ? 120 : 33)) log.push(summary(i, e));
+    if (sim.state.phase === 'waveCleared') {
+      const offers = sim.offers();
+      const ev2 = offers.length > 0 ? sim.pickUpgrade(offers[i % offers.length].def.id) : sim.nextWave();
+      log.push({ step: i, type: 'picked', ids: offers.map((o) => o.def.id), n: ev2.length });
+    }
+    if (sim.state.phase === 'boarding') {
+      const bf = sim.boardingFacts();
+      sim.resolveBoarding({ repelled: true, records: [], kills: 3 });
+      log.push({ step: i, type: 'boarded', facts: bf.map((f) => f.id) });
+    }
+    if (sim.state.phase !== 'spawning') continue;
+    const targets = [...sim.state.enemies, ...sim.bossTargets(), ...sim.state.pods].sort((a, b) => b.y - a.y || a.id - b.id);
+    if (i % answerEvery === 0 && targets.length > 0) {
+      const answer = targets[0].fact.answer;
+      for (const ch of String(answer)) {
+        if (ch === '-') sim.toggleSign(); else sim.typeDigit(Number(ch));
+      }
+      if (answer < 0 && !sim.state.input.startsWith('-')) sim.toggleSign();
+      log.push({ step: i, type: 'submit', events: sim.submit().map((e) => summary(i, e)) });
+    } else if (i % 23 === 0) {
+      sim.typeDigit(9); sim.typeDigit(9); sim.typeDigit(9);
+      log.push({ step: i, type: 'submitWrong', events: sim.submit().map((e) => summary(i, e)) });
+    }
+  }
+  return log;
+}
+
+function finalState(sim: BattleSim): Record<string, unknown> {
+  const st = sim.state;
+  const b = st.boss;
+  return {
+    phase: st.phase, timeMs: st.timeMs, wave: st.wave, score: st.score, streak: st.streak, bestStreak: st.bestStreak,
+    kills: st.kills, wrongAnswers: st.wrongAnswers, ownedUpgrades: st.ownedUpgrades, hull: st.hull, boardings: st.boardings,
+    domes: st.domes, missed: st.missed.map((f) => f.id), accuracy: sim.accuracy(), mission: st.mission,
+    remaining: sim.remainingToSpawn(),
+    enemies: st.enemies.map((e) => ({ id: e.id, y: e.y, hp: e.hp, charge: e.charge, cls: e.cls })),
+    boss: b ? {
+      phase: b.phase, enraged: b.enraged, charging: b.charging, charge: b.charge, barrageTimerMs: b.barrageTimerMs,
+      generators: b.generators.map((g) => g.hp), core: b.core ? b.core.hp : null, def: b.def,
+    } : null,
+    freighter: st.freighter, rescue: st.rescue, ace: st.ace, pods: st.pods.map((p) => ({ id: p.id, x: p.x, y: p.y })),
+  };
+}
+
+function battleFixtures(): Record<string, unknown> {
+  const div = planetsOfSector('div-a')[1].id;
+  const sub = planetsOfSector('sub-5')[1].id;
+  const seeds = Array.from({ length: 80 }, (_, k) => k + 1);
+  const scenarios: Scenario[] = [
+    { name: 'classic', cfg: { planetId: 'add-10.1', modules: { headStart: 2, hull: 1 }, seed: 7, speedScale: 1.08, density: 1 },
+      maxSteps: 2500, need: [] },
+    { name: 'classes', cfg: { planetId: div, modules: { hull: 3 }, seed: 1, speedScale: 1, density: 1.25, contacts: [], mission: 'defend' },
+      seeds, maxSteps: 6000,
+      need: ['cls:scout', 'cls:gunship', 'cls:frigate', 'cls:drone', 'cls:carrier', 'contactStart', 'contactEnd', 'armorHit', 'launched'] },
+    { name: 'boss', cfg: { planetId: bossPlanetOfSector('add-10') as string, modules: { hull: 3, headStart: 1 }, seed: 1, speedScale: 1,
+      contacts: ['raider:gunship'] },
+      seeds, maxSteps: 12000, answers: [41],
+      need: ['bossIntro', 'bossIntroEnd', 'generatorHit', 'generatorDown', 'bossCore', 'bossHit', 'bossEnrage', 'bossCharge',
+        'bossBarrage', 'bossDefeated', 'won'] },
+    { name: 'finalBoss', cfg: { planetId: 'core.1', modules: { hull: 2 }, seed: 11, speedScale: 1.25, density: 0.75 },
+      maxSteps: 8000, need: ['bossIntro'] },
+    { name: 'convoy', cfg: { planetId: sub, modules: {}, seed: 1, speedScale: 1, mission: 'convoy' },
+      seeds, maxSteps: 8000, answers: [29, 37, 43, 47, 53, 59], need: ['freighterHit', 'convoyLeaving', 'won'] },
+    { name: 'rescue', cfg: { planetId: sub, modules: {}, seed: 1, speedScale: 1.25, mission: 'rescue' },
+      seeds, maxSteps: 8000, answers: [13, 23, 37, 53, 71], need: ['podSpawn', 'podRescued', 'podLost'] },
+    { name: 'minefield', cfg: { planetId: sub, modules: {}, seed: 1, speedScale: 1, mission: 'minefield' },
+      seeds, maxSteps: 8000, answers: [37, 47, 59, 71], need: ['armorHit', 'mineBlast'] },
+    { name: 'ace', cfg: { planetId: sub, modules: {}, seed: 1, speedScale: 1, mission: 'ace' },
+      seeds, maxSteps: 8000, answers: [17, 23, 29, 37, 47], need: ['aceArrive', 'aceHit', 'aceEscape'] },
+  ];
+  const out: Record<string, unknown> = {};
+  for (const sc of scenarios) {
+    let done = false;
+    let missing: string[] = [];
+    for (const [seed, answerEvery] of (sc.answers ?? [7]).flatMap((a) => (sc.seeds ?? [sc.cfg.seed]).map((sd) => [sd, a]))) {
+      const cfg = { ...sc.cfg, seed };
+      const sim = new BattleSim({ ...cfg, totalWaves: 3, stats: {}, planets: {}, now: 1_700_000_000_000 });
+      const log = scriptedRun(sim, sc.maxSteps, answerEvery);
+      const got = new Set<string>();
+      for (const l of log as Array<Record<string, any>>) {
+        for (const e of [l, ...(Array.isArray(l.events) ? l.events : [])]) {
+          got.add(e.type);
+          if (e.type === 'spawn') got.add(`cls:${e.cls}`);
+          if (e.type === 'spawn' && e.launchedBy !== null) got.add('launched');
+        }
+      }
+      missing = sc.need.filter((n) => !got.has(n));
+      if (missing.length > 0) continue;
+      out[sc.name] = { cfg, maxSteps: sc.maxSteps, answerEvery, log, records: sim.records, final: finalState(sim) };
+      done = true;
+      break;
+    }
+    if (!done) throw new Error(`no seed covers scenario ${sc.name} (last seed misses ${missing.join(", ")})`);
+  }
+  return out;
+}

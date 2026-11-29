@@ -80,5 +80,14 @@
   "meta.category.subNeg": "subtracting a negative",
   "meta.category.subCross": "subtracting below zero",
   "meta.category.left": "first number missing",
-  "meta.category.right": "second number missing"
+  "meta.category.right": "second number missing",
+  "meta.objective.label": "Goal: {goal}",
+  "meta.objective.freeSystem": "Free the {system} system",
+  "meta.objective.boss": "Defeat the warlord: {boss}",
+  "meta.objective.nextSector": "Fly to the next sector",
+  "meta.codex.entries": "Log",
+  "meta.codex.messages": "Messages",
+  "meta.codex.locked": "???",
+  "meta.codex.empty": "No messages yet.",
+  "meta.liberation.freed": "Freed {freed} / {total}"
 }
