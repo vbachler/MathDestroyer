@@ -1,18 +1,24 @@
 # MathDestroyer
 
-Space defence game for practising maths. Enemy ships carry problems; type the answer to shoot them down before they hit your stations.
+Space campaign for practising maths. Enemy ships carry problems; type the answer to shoot them down, free the galaxy sector by sector and defeat the warlord of each one.
 
 **[Play in the browser](https://vbachler.github.io/MathDestroyer/)** · **[Download for Windows](https://github.com/vbachler/MathDestroyer/releases/latest)**
 
-![Menu](docs/menu.jpg)
+![Story](docs/story.jpg)
 
-| Star map | Battle | Boarding |
+| Warlord arrival | Warlord fight | Battle |
 |---|---|---|
-| ![Star map](docs/map.jpg) | ![Battle](docs/battle.jpg) | ![Boarding](docs/boarding.jpg) |
+| ![Rift](docs/rift.jpg) | ![Warlord](docs/warlord.jpg) | ![Battle](docs/battle.jpg) |
+
+| Star map | Boarding | Menu |
+|---|---|---|
+| ![Star map](docs/map.jpg) | ![Boarding](docs/boarding.jpg) | ![Menu](docs/menu.jpg) |
 
 - Addition, subtraction, multiplication, division, negatives and unknowns
+- Story campaign with animated, voiced cutscenes and a log of every message
+- Six mission types: defend, convoy, rescue, minefield, ace hunt, warlord
+- Four alien factions, five ship classes, a warlord boss in every sector
 - Spaced repetition: missed facts come back until they stick
-- Enemies fire back; lose the hull and aliens board your ship
 - Croatian and English; keyboard, mouse or touch
 
 ## Run locally
@@ -23,12 +29,12 @@ npm run dev      # browser version, http://localhost:5173
 npm test
 ```
 
-Godot version (Godot 4.7.2): `godot/play.cmd`, details in [godot/PORT.md](godot/PORT.md).
+Godot version (Godot 4.7.2): `godot/play.cmd`, details in [godot/PORT.md](godot/PORT.md). Story script: [STORY.md](STORY.md).
 
 ## Releases
 
 Push to `main` deploys the web version to GitHub Pages. A tag `v*` builds the Windows exe and publishes a release:
 
 ```
-git tag v1.0.1 && git push origin v1.0.1
+git tag v1.1.0 && git push origin v1.1.0
 ```
